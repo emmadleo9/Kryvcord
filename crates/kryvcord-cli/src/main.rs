@@ -137,9 +137,27 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
         }
     }
 
-    println!("\nLEA code xrefs to anchors ({} total):", report.xrefs.len());
-    for (code_rva, target_rva, name) in &report.xrefs {
-        println!("  code RVA {code_rva:#x} -> anchor RVA {target_rva:#x} [{name}]");
+    println!(
+        "\nLEA code xrefs to anchors ({} total, {} .pdata functions):",
+        report.xrefs.len(),
+        report.function_count
+    );
+    for xref in &report.xrefs {
+        match xref.function {
+            Some((begin, end)) => println!(
+                "  code RVA {:#x} in func {:#x}..{:#x} ({} bytes) -> anchor RVA {:#x} [{}]",
+                xref.code_rva,
+                begin,
+                end,
+                end - begin,
+                xref.target_rva,
+                xref.anchor
+            ),
+            None => println!(
+                "  code RVA {:#x} (no .pdata function) -> anchor RVA {:#x} [{}]",
+                xref.code_rva, xref.target_rva, xref.anchor
+            ),
+        }
     }
     println!("\nnote: anchors + xrefs locate theme code regions; an actual GPUI hook still needs disassembly of the surrounding functions (not done by this probe).");
     Ok(())

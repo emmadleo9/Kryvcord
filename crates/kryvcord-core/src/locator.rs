@@ -199,13 +199,82 @@ pub struct AnchorReport {
     pub hits: Vec<(u64, u64, u64)>,
 }
 
+/// One `.pdata` `RUNTIME_FUNCTION` entry (function begin/end/unwind RVAs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeFunction {
+    pub begin: u64,
+    pub end: u64,
+    pub unwind: u64,
+}
+
+/// Parse the `.pdata` section into sorted runtime functions. Phoenix has
+/// ~1.9M entries; this is the authoritative function-boundary table for
+/// mapping an xref RVA to the function that contains it.
+pub fn runtime_functions(
+    data: &[u8],
+    sections: &[Section],
+) -> Result<Vec<RuntimeFunction>, String> {
+    let Some(pdata) = sections.iter().find(|s| s.name == ".pdata") else {
+        return Err("no .pdata section".to_string());
+    };
+    let start = pdata.raw_ptr as usize;
+    let end = start
+        .saturating_add(pdata.raw_size as usize)
+        .min(data.len());
+    if start >= end {
+        return Err(".pdata section empty/out of range".to_string());
+    }
+    let u32_at =
+        |off: usize| u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
+    let mut funcs = Vec::with_capacity((end - start) / 12);
+    let mut off = start;
+    while off + 12 <= end {
+        let (begin, finish, unwind) = (u32_at(off), u32_at(off + 4), u32_at(off + 8));
+        if begin != 0 && finish > begin {
+            funcs.push(RuntimeFunction {
+                begin: begin as u64,
+                end: finish as u64,
+                unwind: unwind as u64,
+            });
+        }
+        off += 12;
+    }
+    funcs.sort_by_key(|f| f.begin);
+    Ok(funcs)
+}
+
+/// Containing function for `rva` (binary search over sorted begins).
+pub fn function_at(funcs: &[RuntimeFunction], rva: u64) -> Option<&RuntimeFunction> {
+    let idx = funcs.partition_point(|f| f.begin <= rva);
+    if idx == 0 {
+        return None;
+    }
+    let f = &funcs[idx - 1];
+    if rva < f.end {
+        Some(f)
+    } else {
+        None
+    }
+}
+
+/// One LEA code xref to an anchor.
+#[derive(Debug, Clone)]
+pub struct Xref {
+    pub code_rva: u64,
+    pub target_rva: u64,
+    pub anchor: &'static str,
+    /// Containing function `(begin, end)` from `.pdata`, if known.
+    pub function: Option<(u64, u64)>,
+}
+
 /// Full probe result for one image.
 #[derive(Debug, Clone)]
 pub struct ProbeReport {
     pub sections: Vec<Section>,
     pub anchors: Vec<AnchorReport>,
-    /// `(code_rva, target_rva, anchor_name)`, sorted by code RVA.
-    pub xrefs: Vec<(u64, u64, &'static str)>,
+    pub xrefs: Vec<Xref>,
+    /// Total `.pdata` runtime functions seen (0 if unavailable).
+    pub function_count: usize,
 }
 
 /// Run the anchor + xref probe over a full PE image held in memory.
@@ -232,6 +301,10 @@ pub fn probe(data: &[u8]) -> Result<ProbeReport, String> {
         });
     }
 
+    // Function boundaries are best-effort enrichment (fail-soft).
+    let funcs = runtime_functions(data, &sections).unwrap_or_default();
+    let function_count = funcs.len();
+
     let mut xrefs = Vec::new();
     if let Some(text) = sections.iter().find(|s| s.name == ".text") {
         let start = text.raw_ptr as usize;
@@ -242,16 +315,22 @@ pub fn probe(data: &[u8]) -> Result<ProbeReport, String> {
                 find_lea_xrefs(&data[start..end], text.virtual_address, &targets)
             {
                 if let Some(name) = target_names.get(&target_rva) {
-                    xrefs.push((code_rva, target_rva, *name));
+                    xrefs.push(Xref {
+                        code_rva,
+                        target_rva,
+                        anchor: name,
+                        function: function_at(&funcs, code_rva).map(|f| (f.begin, f.end)),
+                    });
                 }
             }
         }
     }
-    xrefs.sort();
+    xrefs.sort_by_key(|x| x.code_rva);
     Ok(ProbeReport {
         sections,
         anchors,
         xrefs,
+        function_count,
     })
 }
 
@@ -286,6 +365,34 @@ mod tests {
         // Wrong mod bits (mod=01) must not match.
         text[2] = 0x4d;
         assert!(find_lea_xrefs(&text, 0x1000, &targets).is_empty());
+    }
+
+    #[test]
+    fn function_at_binary_search() {
+        let funcs = vec![
+            RuntimeFunction {
+                begin: 0x1000,
+                end: 0x1100,
+                unwind: 0,
+            },
+            RuntimeFunction {
+                begin: 0x2000,
+                end: 0x2100,
+                unwind: 0,
+            },
+            RuntimeFunction {
+                begin: 0x3000,
+                end: 0x3001,
+                unwind: 0,
+            },
+        ];
+        assert_eq!(function_at(&funcs, 0x1000).map(|f| f.end), Some(0x1100));
+        assert!(function_at(&funcs, 0x10ff).is_some());
+        assert!(function_at(&funcs, 0x1100).is_none()); // gap
+        assert!(function_at(&funcs, 0x0fff).is_none()); // before first
+        assert_eq!(function_at(&funcs, 0x3000).map(|f| f.begin), Some(0x3000));
+        assert!(function_at(&funcs, 0x3001).is_none()); // after last
+        assert!(function_at(&[], 0x1000).is_none());
     }
 
     #[test]

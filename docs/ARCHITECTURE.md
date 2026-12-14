@@ -127,6 +127,34 @@ struct construction/application, then a fail-soft patch/hook design.
 Phoenix already ships a Nitro Client Themes editor reusing the same
 `app_theme`/mana-tokens infrastructure, which is what these anchors hit.
 
+Function-level step 2 findings (`.pdata` has 1,892,614 functions):
+the editor id-prefix xref sits in one 18.6 KB render function
+(`0x309510..0x30ddf2`, ~414 calls, references `client-themes-editor-*`
+element ids); the mana `themes.rs` xref sits in a small parser function
+(`0xc05289f..0xc052a32`) referencing theme-JSON keys `themes`, `name`,
+`base`, `id`, `mode`, `light`, `colors`, `shadows`, `high_contrast` —
+our JSON palette format should align with those keys when applying
+themes. The app-api path xref proved to be blob proximity (the code
+actually loads a scheduled-messages format string sharing the packed
+`.rdata` run) — a reminder that anchors are candidates, not proof.
+
+## Vencord parity targets (phased, one milestone at a time)
+
+Goal: cover what Vencord gives Electron Discord users, reimplemented
+for native GPUI Phoenix. 1:1 ports are impossible where Vencord depends
+on Chromium/JS/React/Webpack/Flux — Phoenix has none of those. Each row
+lands only behind a proven per-build hook, fail-soft:
+
+| Vencord gives | Kryvcord path | Status |
+|---|---|---|
+| Hundreds of JS plugins, loaded at runtime | Rust built-ins now; sandboxed WASM plugins against the capability `Host` API later. JS plugins would need an embedded QuickJS in the loader bridging a GPUI hook API that does not exist yet | API done; **no third-party runtime yet** |
+| Plugin store / settings sync / cloud | Local-first config (done); store/sync only for Kryvcord's own artifacts, after the loader can run third-party code safely | Blocked on sandbox + hooks |
+| CSS themes (BetterDiscord `.theme.css`) | Incompatible (no CSS/DOM). JSON palette loader done; align keys with mana `themes.rs` (`base/id/mode/light/colors/shadows/high_contrast`) and apply via GPUI locator | Config done; **apply blocked** |
+| In-client settings UI for plugins | GPUI settings-page hook per pinned build | Blocked |
+| Built-in plugins (privacy/UI/message features) | Port concepts one at a time as Rust built-ins where local-only and rule-compliant (no self-bot, no token exposure) | 5 engine-only built-ins; rest blocked on hooks |
+| Network features (e.g. FakeNitro-style) | Excluded while MITM is gated: needs traffic rewriting + credential-bearing frames stripped for plugins first | **Blocked / gated** |
+| Updater, devtools, experiments | Ship later phases for Kryvcord artifacts only; never patch Phoenix files on disk | Not started |
+
 ### Plugin model
 
 One event/verdict contract (`kryvcord-api`) for every transport:
