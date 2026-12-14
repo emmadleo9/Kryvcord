@@ -170,6 +170,36 @@ a future fail-soft loader hook: (1) the converter `0xc0526d9` output
 embedded JSON input (worst: lifetime/allocation hazards). Next: map
 the converter's output struct layout (field offsets for palettes).
 
+Converter/registry step 5 findings: `0xc0526d9..0xc052703` (42 bytes) is
+a shim — it stores a sentinel/`rcx`, calls `0xc056127`, then tail-jumps
+to `0xd91771c` (no `.pdata` function; likely a thunk/mid-function, role
+unresolved). `0xc056127..0xc056178` loops over elements at stride
+`0xc28` (`ptr=[rcx+8]`, `len=[rcx+0x10]`, `lea rsi,[rcx+0xc28]`, decrement
+len, call `0xc0527f3` per element) — drop glue for a temporary converted
+collection. Registry arithmetic: `4 × 0xc28 = 0x30a0` = the loader's
+12,448-byte copy. Loader sequence is disassembly-verified:
+`edx=0x3020100; call 0xd907284` (builder over 4 entries at
+`[rbp+0x3040]`, frame `0x4958+`), then `lea rcx,[rbp+0x3040];
+call 0xc0526d9`, then `rep movsb` (12,448 bytes) from the parser-output
+struct at `[rbp-0x60]` to `[rbp+0x3040]`. Interpretation: the parser
+output struct is the full `0x30a0` registry; `0xd907284` likely
+validates/builds it; `0xc0526d9` drops the temporary. Hook candidates
+(now ranked): after `0xd907284` returns, or before the loader copy at
+`0xc054312`, or at `0xd907284` entry/exit. Entry-internal layout
+(id/mode + colors; the `752×4=3008 + 104` overhead theory) is **not
+confirmed** — treat as speculation until field offsets are mapped.
+
+Settings/message anchors step 5 (verified in the Rust probe, matching
+Python): `settings::user::host::page_view::PageContent` — 17 LEA sites
+(e.g. func `0x230dd7..0x231946`, 2,927 bytes); `views::timeline::
+TimelineItem` — 78 sites (anchors `0x142db3c8`/`0x1168e610`, many small
+137-byte accessors); `virtual_list::state::VirtualListState` — 10 sites;
+`nav\settings\user\phoenix.rs` — 9 occurrences but **0 LEA xrefs**
+(panic-location data only; presence-check anchor). Total probe xrefs:
+114 (105 new + 9 theme-era). These give candidate functions for a
+settings-page hook and message-row filtering, but no locators/hooks are
+implemented — `hooks::status()` stays fail-soft `Unsupported`.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented
