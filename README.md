@@ -1,101 +1,113 @@
 # Kryvcord
 
-Kryvcord is a client-mod / plugin platform for **Discord Phoenix** — Discord's
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-1.80+-orange.svg)](https://www.rust-lang.org/)
+[![CI](https://github.com/emmadleo9/Kryvcord/actions/workflows/ci.yml/badge.svg)](https://github.com/emmadleo9/Kryvcord/actions)
+
+**Kryvcord** is a client-mod / plugin platform for **Discord Phoenix** — Discord's
 official native Rust client (GPUI-based, replacing the old Electron app).
 
-It is the Phoenix equivalent of what Vencord is for the Electron client, but
-the technique is completely different: Phoenix has no JavaScript, no Chromium,
-and no webpack bundle to patch. So Kryvcord works in two layers:
+It is the Phoenix equivalent of what **Vencord** is for the Electron client,
+but the technique is completely different: Phoenix has no JavaScript, no
+Chromium, and no webpack bundle to patch. Kryvcord works in two layers:
 
 1. **Network layer (primary, update-proof)** — a local MITM proxy
    (`kryvcord-proxy`) that the Phoenix client is pointed at with
    `--proxy-server`. Plugins observe/rewrite REST and Gateway traffic.
    This survives Discord client updates because it only depends on Discord's
    public wire protocol, not on Phoenix internals.
-2. **In-process layer (planned)** — a loader DLL (`kryvcord-loader`) injected
-   at launch by `kryvcord-launcher`, which will host UI plugins (settings page,
-   themes, message decorations) via hooks located structurally per Phoenix
-   build. Until a build is supported it fails soft: it logs and does nothing,
-   so Phoenix starts normally.
+2. **In-process layer (planned, fail-soft)** — a loader DLL (`kryvcord.dll`)
+   injected at launch by `kryvcord-launcher`, which will host UI plugins
+   (settings page, themes, message decorations) via hooks located
+   structurally per Phoenix build. Until a build is supported it fails
+   soft: it logs and does nothing, so Phoenix starts normally.
 
 ## Status (v0.1.0 scaffold)
 
-Working today:
+**Working today:**
 
 - Plugin engine with permissions, settings + KV persistence
   (`kryvcord-api`, `kryvcord-core`)
-- Built-in plugins: No Telemetry, Clear URLs, Silent Typing, Word Count,
-  Text Replace (`kryvcord-plugins`)
+- 5 built-in plugins: **No Telemetry**, **Clear URLs**, **Silent Typing**,
+  **Word Count**, **Text Replace** (`kryvcord-plugins`)
 - MITM proxy transport: REST interception with a per-install CA constrained
   (X.509 name constraints) to Discord domains, Gateway `zlib-stream`
   decode → plugin chain → re-encode (`kryvcord-proxy`)
-- Windows launcher (suspended process + `LoadLibraryW` APC, files on disk are
-  never patched) and loader DLL skeleton (`kryvcord-launcher`, `kryvcord-loader`)
+- Windows launcher (suspended process + `LoadLibraryW` APC, files on disk
+  are never patched) and loader DLL skeleton (`kryvcord-launcher`,
+  `kryvcord-loader`)
 - CLI: `doctor`, `ca`, `plugins`, `proxy`, `launch`
 
-Not yet implemented (see `docs/ARCHITECTURE.md` roadmap):
+**Not yet implemented** (see `docs/ARCHITECTURE.md` roadmap):
 
 - In-process GPUI UI hooks per Phoenix build (structural locators)
 - Third-party JS plugins (QuickJS) and WASM plugins
 
-## Important notes / disclaimer
+## Disclaimer
 
-- Unofficial community project. Not affiliated with Discord Inc., Vencord,
+- **Unofficial community project.** Not affiliated with Discord Inc., Vencord,
   Sunbird, or PhoeCord. Discord, Phoenix, and GPUI are trademarks of their
   respective owners.
-- Client modification violates Discord's Terms of Service and can result in
-  account termination. Use at your own risk.
+- **Client modification violates Discord's Terms of Service and can result
+  in account termination.** Use at your own risk.
 - Kryvcord does **not** bypass Discord's Phoenix access gate and contains no
   Discord code or assets. You need a legitimate Phoenix install (enable it in
   Discord Settings → Phoenix under Nitro Early Access, or wait for the free
   rollout) and launch that install.
 - The local CA key never leaves your machine. The generated CA is constrained
-  to `*.discord.com`, `*.discordapp.com`, and `*.discord.gg` — but still treat
-  `%LOCALAPPDATA%\Kryvcord\ca\` like a password.
+  to `*.discord.com`, `*.discordapp.com`, and `*.discord.gg` — but still
+  treat `%LOCALAPPDATA%\Kryvcord\ca\` like a password.
 
-## Build
+## Quick Start (Windows)
 
-Requires Rust (MSVC toolchain on Windows recommended).
+### Prerequisites
+
+- Rust toolchain (MSVC recommended): `rustup default stable-msvc`
+- A **legitimate Discord Phoenix install** (Settings → Phoenix in Discord)
+
+### Build
 
 ```powershell
+# Full workspace (release)
 cargo build --release
-cargo test
+
+# Or with static CRT for the loader/launcher (recommended on Windows):
+.\scripts\build.ps1
 ```
 
-On Windows, build the loader with a statically linked CRT so it does not
-depend on a matching VC++ runtime inside the Discord process:
+Artifacts in `target\release\`:
+- `kryvcord.exe` — CLI
+- `kryvcord.dll` — loader DLL (injected at launch)
+- `kryvcord-launcher.exe` — standalone launcher
+
+### Run
 
 ```powershell
-$env:RUSTFLAGS = "-C target-feature=+crt-static"
-cargo build --release -p kryvcord-loader -p kryvcord-launcher -p kryvcord-cli
-Remove-Item Env:RUSTFLAGS
+# 1. Generate and trust the local CA (one-time, no admin needed)
+kryvcord ca
+# → run the printed `certutil -addstore -user Root ...` command
+
+# 2. Enable some plugins (optional)
+kryvcord plugins enable clear-urls
+kryvcord plugins enable silent-typing
+
+# 3. Launch Phoenix with Kryvcord
+kryvcord launch
+# Or with explicit paths:
+kryvcord launch --exe "C:\path\to\Discord.exe" --dll "C:\path\to\kryvcord.dll"
 ```
 
-Or run `scripts\build.ps1`.
-
-## Usage (Windows)
+### Other Commands
 
 ```
 kryvcord doctor                 # find Phoenix install, CA status, build paths
-kryvcord ca                     # generate/show local CA + trust instructions
 kryvcord plugins                # list built-in plugins and enabled state
-kryvcord plugins enable clear-urls
-kryvcord launch                 # proxy + loader + official Phoenix
-kryvcord launch --exe "C:\path\to\Discord.exe" --no-loader
-kryvcord proxy --port 18080     # proxy only (point Phoenix at it yourself)
+kryvcord proxy --port 18080     # proxy only (point Phoenix at it manually)
 ```
 
-Trust the local CA for your user account only (no admin needed):
+## Repository Layout
 
-```powershell
-certutil -addstore -user Root "%LOCALAPPDATA%\Kryvcord\ca\kryvcord-ca.cer"
-# remove it again with:
-certutil -delstore -user Root "Kryvcord Local CA"
-```
-
-## Layout
-
-| Crate | Contents |
+| Crate | Description |
 |---|---|
 | `kryvcord-api` | Plugin contract: manifest, permissions, events, verdicts, host trait |
 | `kryvcord-core` | Registry/dispatch chain, config + settings/KV persistence |
@@ -109,6 +121,13 @@ See `docs/ARCHITECTURE.md` for the full design, Phoenix notes, and roadmap.
 
 ## License
 
-To be decided before the first public release (expected GPL-3.0-or-later, like
-Vencord, so forks stay open). Until a LICENSE file lands, treat this tree as
-all rights reserved — do not redistribute.
+**GPL-3.0-or-later** — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
+
+## Prior Art
+
+Concepts reimplemented from (not copied):
+- [Sunbird](https://github.com/sunbird-tools/sunbird) — loader, QuickJS/WASM plugins, GPUI hooks
+- [PhoeCord](https://github.com/itsKPHO/PhoeCord) — MITM-proxy-first mod, structural locators, "fail small" rule
+
+Kryvcord is a clean-room implementation built from public knowledge of Phoenix's
+wire protocol and the architecture patterns described by those projects.
