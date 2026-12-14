@@ -200,6 +200,47 @@ TimelineItem` — 78 sites (anchors `0x142db3c8`/`0x1168e610`, many small
 settings-page hook and message-row filtering, but no locators/hooks are
 implemented — `hooks::status()` stays fail-soft `Unsupported`.
 
+Registry layout step 6 findings (disassembly-verified, pinned build):
+the loader (`0xc054280`) parses the embedded mana JSON via the visitor
+(`0xc05289f`/`0xc05341a`, keys in order `name/base/id/mode/light/
+colors/shadows/high_contrast`), calls the builder (`0xd907284`, flags
+`0x3020100`, builds 4 entries of `0xc28` bytes through per-entry core
+`0xd917515`→`0xd907b01`), drops the parser temp (`0xc0526d9`), then
+copies the `0x30a0` registry stack→stack→static. Consumption is through
+one accessor: `get(idx: u8) -> &Entry` at `0xc0555f3` — fast-path checks
+the `Once` state dword, else calls the generic `Once` helper
+(`0x1145827f`, state at `static+0x30a0`) which runs the thunk
+(`0xc0544d0`)→loader; then returns `static + idx*0xc28`. The static is
+at RVA `0x1c725e58` in `.data` (writable), length `0x30a0` = 4 × `0xc28`.
+26 direct `get()` call sites in 19 functions; multi-caller `0x9623c50`
+materializes `get(0..4)` as `Option<&Entry>` array; a generated cluster
+(`0x9405ee0` ff.) reads the selected index from TLS app state
+(`[rax+0x21f8]`, compared against count 4) and calls `get(idx)`.
+Entry layout (verified): header `0x60` bytes (inferred 4×24-byte
+strings name/base/id/mode), then **inline colors at `+0x60`: 752 packed
+4-byte RGBA = `0xBC0` bytes, ending at `+0xC20`** — confirmed by
+fixed-index reads from `entry+0x60` in consumer `0x97bd4e0` (color
+indices 202/240/264/304 and an alpha byte of color 380, all < 752) and
+by the arithmetic `0x60 + 752*4 = 0xC20 = 0xC28 − 8`. Tail: u32 at
+`+0xC20` (unidentified) and the mode/flag **byte at `+0xC24`**, copied
+by the per-entry builder and read by every consumer alongside the
+colors pointer. The `752×4 + 104` overhead theory from step 5 is thus
+resolved: overhead = `0x60` header + 8-byte tail. Layout constants are
+encoded for the pinned build in `builds::PINNED_THEME_LAYOUT`
+(test-guarded). Where `shadows`/`high_contrast` live in the entry is
+not resolved (they may be resolved into colors at build time).
+
+Hook spike design (next milestone, not implemented): read-only first —
+hook `get()` entry fail-soft (pinned fingerprint + `.text` RVA checks),
+log `idx` and snapshot the entry's color bytes, mutate nothing; verify
+against the embedded mana JSON palettes from the same binary. Only then
+a mutation spike: for the selected idx, overwrite colors at
+`entry+0x60` (and the `+0xC24` flag if mapping mode) on `get()` return,
+behind the same fingerprint gate. Selected-theme state comes from TLS
+(`[rax+0x21f8]`), so hooking `get()` return is the single choke point
+all consumers share. No patching ships until the read-only spike
+matches the JSON byte-for-byte.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented

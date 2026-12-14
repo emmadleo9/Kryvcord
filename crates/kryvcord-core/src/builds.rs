@@ -47,6 +47,94 @@ pub fn known_by_sha256(sha256: &str) -> Option<&'static KnownBuild> {
         .find(|b| b.exe_sha256.eq_ignore_ascii_case(sha256.trim()))
 }
 
+/// Binary layout of the mana theme registry in the pinned build, mapped
+/// by disassembly (see `docs/ARCHITECTURE.md`, locator steps 5–6).
+/// This is *data for a future fail-soft hook*, not a hook: nothing in
+/// the loader consumes it yet, and it must only ever be used after an
+/// exact fingerprint match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemeRegistryLayout {
+    /// RVA of the registry static (`Once` value; state dword follows at
+    /// `registry_rva + registry_len`). Lives in `.data`.
+    pub registry_rva: u64,
+    /// Total registry size in bytes (`entry_stride * entry_count`).
+    pub registry_len: u64,
+    /// Per-theme entry stride.
+    pub entry_stride: u64,
+    /// Number of built-in theme entries.
+    pub entry_count: u64,
+    /// `get(idx: u8) -> &Entry` accessor: lazy-inits via the `Once`
+    /// helper, returns `registry_rva + idx * entry_stride`.
+    pub get_entry_rva: u64,
+    /// One-time loader: parses the embedded mana JSON, builds the
+    /// registry, copies it into the static.
+    pub loader_rva: u64,
+    /// Static accessor thunk forwarding to the loader.
+    pub thunk_rva: u64,
+    /// Registry builder called by the loader (4 entries).
+    pub builder_rva: u64,
+    /// Header size before the inline color array. Inferred as four
+    /// 24-byte strings (name/base/id/mode, the visitor key order).
+    pub header_len: u64,
+    /// Offset of the inline color array inside an entry; each color is
+    /// a packed 4-byte RGBA value, `color_count` of them.
+    pub colors_offset: u64,
+    /// Number of inline colors per entry (matches the 752-entry mana
+    /// palettes in the embedded JSON).
+    pub color_count: u64,
+    /// Byte offset of the mode/flag byte at the entry tail
+    /// (read by every consumer next to the colors pointer).
+    pub mode_flag_offset: u64,
+}
+
+impl ThemeRegistryLayout {
+    /// Byte offset of entry `idx` inside the registry, if in range.
+    pub fn entry_offset(&self, idx: u64) -> Option<u64> {
+        if idx < self.entry_count {
+            Some(idx * self.entry_stride)
+        } else {
+            None
+        }
+    }
+
+    /// Byte offset of color `i` inside an entry, if in range.
+    pub fn color_offset(&self, i: u64) -> Option<u64> {
+        if i < self.color_count {
+            Some(self.colors_offset + i * 4)
+        } else {
+            None
+        }
+    }
+}
+
+/// Verified theme-registry layout for `phoenix-2.0.101321`.
+pub const PINNED_THEME_LAYOUT: ThemeRegistryLayout = ThemeRegistryLayout {
+    registry_rva: 0x1c725e58,
+    registry_len: 0x30a0,
+    entry_stride: 0xc28,
+    entry_count: 4,
+    get_entry_rva: 0xc0555f3,
+    loader_rva: 0xc054280,
+    thunk_rva: 0xc0544d0,
+    builder_rva: 0xd907284,
+    header_len: 0x60,
+    colors_offset: 0x60,
+    color_count: 752,
+    mode_flag_offset: 0xc24,
+};
+
+impl KnownBuild {
+    /// Theme-registry layout for this build, if one has been mapped.
+    /// Only the pinned build has verified offsets.
+    pub fn theme_layout(&self) -> Option<ThemeRegistryLayout> {
+        if self.version == "phoenix-2.0.101321" {
+            Some(PINNED_THEME_LAYOUT)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,5 +149,46 @@ mod tests {
         assert!(known_by_exe("Discord.exe", 1).is_none());
         assert!(known_by_exe("other.exe", 502_441_400).is_none());
         assert!(known_by_sha256("00:00").is_none());
+    }
+
+    #[test]
+    fn pinned_theme_layout_is_self_consistent() {
+        let build = known_by_exe("Discord.exe", 502_441_400).expect("pinned build");
+        let layout = build.theme_layout().expect("pinned layout");
+        // Registry arithmetic verified against the loader's copies.
+        assert_eq!(
+            layout.registry_len,
+            layout.entry_stride * layout.entry_count
+        );
+        assert_eq!(layout.registry_len, 0x30a0);
+        // Colors: header + 752 packed RGBA end at 0xc20; flag byte at
+        // 0xc24 sits in the 8-byte tail before the next entry.
+        assert_eq!(
+            layout.colors_offset + layout.color_count * 4,
+            layout.entry_stride - 8
+        );
+        assert!(layout.mode_flag_offset < layout.entry_stride);
+        assert_eq!(layout.header_len, layout.colors_offset);
+        // Bounds behavior.
+        assert_eq!(layout.entry_offset(0), Some(0));
+        assert_eq!(layout.entry_offset(3), Some(3 * 0xc28));
+        assert_eq!(layout.entry_offset(4), None);
+        assert_eq!(layout.color_offset(0), Some(0x60));
+        assert_eq!(layout.color_offset(751), Some(0x60 + 751 * 4));
+        assert_eq!(layout.color_offset(752), None);
+        // Code RVAs must land in .text (RVA 0x1000, ~0x115f6000 bytes).
+        for rva in [
+            layout.get_entry_rva,
+            layout.loader_rva,
+            layout.thunk_rva,
+            layout.builder_rva,
+        ] {
+            assert!(
+                (0x1000..0x115f7000).contains(&rva),
+                "code RVA {rva:#x} outside .text"
+            );
+        }
+        // Registry static must land in .data (RVA 0x1c6c3000, writable).
+        assert!((0x1c6c3000..0x1c78e000).contains(&layout.registry_rva));
     }
 }
