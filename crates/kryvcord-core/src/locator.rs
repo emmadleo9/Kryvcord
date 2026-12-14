@@ -1,0 +1,299 @@
+//! Structural locator anchors for Phoenix theme code — spike step 1.
+//!
+//! Phoenix ships no PDB (`discord-desktop.pdb` is referenced but not
+//! installed), but Rust embeds source-file paths (`file!()`, panic
+//! locations) and type-name strings in `.rdata`. Those surviving strings
+//! are structural anchors: for a given build they pin down where theme
+//! code lives, and rip-relative `LEA` instructions in `.text` that
+//! reference the anchor strings (or the start of the printable run
+//! containing them) give concrete code RVAs in the owning modules.
+//!
+//! This module is a *read-only external probe* used by `kryvcord probe`
+//! on a Phoenix binary file. It never runs inside the Phoenix process
+//! (the loader must stay fail-soft and never slow startup), never writes
+//! to the binary, and verifies/pins nothing by itself — pair it with the
+//! size + SHA-256 fingerprint in [`crate::builds`].
+//!
+//! Spike findings for the pinned build `phoenix-2.0.101321` (see
+//! `docs/ARCHITECTURE.md`): all anchors below are present, with runtime
+//! `LEA` code sites in the mana theme-tokens, platform `app_theme`, and
+//! Client Themes editor code. Turning an anchor code site into an actual
+//! GPUI hook still needs disassembly of the surrounding function — that
+//! step is deliberately not claimed here.
+
+use std::collections::HashMap;
+
+/// One structural anchor: a byte string expected in `.rdata`.
+#[derive(Debug, Clone, Copy)]
+pub struct Anchor {
+    pub name: &'static str,
+    pub needle: &'static str,
+}
+
+/// Anchors verified present in `phoenix-2.0.101321`. Needles are kept to
+/// the distinctive core of each embedded string so minor path-prefix
+/// changes (`external/+…`) don't break them.
+pub const ANCHORS: &[Anchor] = &[
+    Anchor {
+        name: "mana theme tokens (themes.rs)",
+        needle: "mana-gpui-tokens/src\\tokens\\themes.rs",
+    },
+    Anchor {
+        name: "platform app_theme.rs",
+        needle: "discord-desktop-platform/src\\app_theme.rs",
+    },
+    Anchor {
+        name: "app-api app_theme.rs",
+        needle: "discord-desktop-app-api/src\\platform\\app_theme.rs",
+    },
+    Anchor {
+        name: "app_theme entity type",
+        needle: "discord_desktop_platform::app_theme::NewBadgeHold",
+    },
+    Anchor {
+        name: "client themes editor i18n key",
+        needle: "ClientThemes.CUSTOM_THEME_APPLY_DISABLED_TOOLTIP",
+    },
+    Anchor {
+        name: "client themes editor element-id prefix",
+        needle: "client-themes-editor-theme-",
+    },
+];
+
+/// Cap on recorded occurrences per anchor (counts are tiny in practice;
+/// the cap only bounds pathological inputs).
+const MAX_OCCURRENCES: usize = 64;
+
+/// One PE section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Section {
+    pub name: String,
+    pub virtual_address: u64,
+    pub virtual_size: u64,
+    pub raw_ptr: u64,
+    pub raw_size: u64,
+}
+
+/// Parse PE section headers from a full image. Errors are plain strings
+/// (probe is diagnostics-only; fail soft with a message).
+pub fn parse_pe_sections(data: &[u8]) -> Result<Vec<Section>, String> {
+    let need = |off: usize, len: usize| -> Result<(), String> {
+        if off.checked_add(len).is_some_and(|end| end <= data.len()) {
+            Ok(())
+        } else {
+            Err("truncated PE image".to_string())
+        }
+    };
+    need(0x40, 0)?;
+    if &data[0..2] != b"MZ" {
+        return Err("missing MZ header".to_string());
+    }
+    let u16_at = |off: usize| u16::from_le_bytes([data[off], data[off + 1]]);
+    let u32_at = |off: usize| {
+        u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
+    };
+    let pe_off = u32_at(0x3c) as usize;
+    need(pe_off, 24)?;
+    if &data[pe_off..pe_off + 4] != b"PE\0\0" {
+        return Err("missing PE signature".to_string());
+    }
+    let coff = pe_off + 4;
+    let nsec = u16_at(coff + 2) as usize;
+    let opt_size = u16_at(coff + 16) as usize;
+    let mut ptr = coff + 20 + opt_size;
+    let mut sections = Vec::with_capacity(nsec);
+    for _ in 0..nsec {
+        need(ptr, 40)?;
+        let raw_name = &data[ptr..ptr + 8];
+        let name = String::from_utf8_lossy(raw_name)
+            .trim_end_matches('\0')
+            .to_string();
+        sections.push(Section {
+            name,
+            virtual_size: u32_at(ptr + 8) as u64,
+            virtual_address: u32_at(ptr + 12) as u64,
+            raw_size: u32_at(ptr + 16) as u64,
+            raw_ptr: u32_at(ptr + 20) as u64,
+        });
+        ptr += 40;
+    }
+    Ok(sections)
+}
+
+/// Map a file offset to `(section index, RVA)`, if it lands in raw data.
+pub fn offset_to_rva(sections: &[Section], offset: u64) -> Option<(usize, u64)> {
+    sections.iter().enumerate().find_map(|(i, s)| {
+        if offset >= s.raw_ptr && offset < s.raw_ptr + s.raw_size {
+            Some((i, s.virtual_address + (offset - s.raw_ptr)))
+        } else {
+            None
+        }
+    })
+}
+
+/// Start of the printable-ASCII run containing `offset`. Embedded Rust
+/// string literals are packed without terminators, so code references
+/// the start of the literal, which is the run start for `file!()` paths.
+pub fn run_start(data: &[u8], offset: usize) -> usize {
+    let mut i = offset;
+    while i > 0 && (0x20..=0x7e).contains(&data[i - 1]) {
+        i -= 1;
+    }
+    i
+}
+
+/// All offsets of `needle` in `data`, capped at [`MAX_OCCURRENCES`].
+pub fn find_all(data: &[u8], needle: &[u8]) -> Vec<u64> {
+    if needle.is_empty() || needle.len() > data.len() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let first = needle[0];
+    let mut i = 0usize;
+    while i + needle.len() <= data.len() {
+        if data[i] == first && &data[i..i + needle.len()] == needle {
+            out.push(i as u64);
+            if out.len() >= MAX_OCCURRENCES {
+                break;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Rip-relative `LEA` xrefs in `text` to any RVA in `targets`.
+/// Returns `(code_rva, target_rva)` pairs in file order. Matches
+/// `REX.W(.R/.B) 8D /r` with mod=00, rm=101 (the form compilers emit for
+/// `lea reg, [rip+disp]`); overlapping false positives inside other
+/// instructions are possible, exactly as in any byte-pattern scan.
+pub fn find_lea_xrefs(
+    text: &[u8],
+    text_rva: u64,
+    targets: &std::collections::HashSet<u64>,
+) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    if text.len() < 7 {
+        return out;
+    }
+    for i in 0..=text.len() - 7 {
+        if !matches!(text[i], 0x48 | 0x49 | 0x4c | 0x4d) || text[i + 1] != 0x8d {
+            continue;
+        }
+        if text[i + 2] & 0xc7 != 0x05 {
+            continue; // mod != 00 or rm != 101
+        }
+        let disp = i32::from_le_bytes([text[i + 3], text[i + 4], text[i + 5], text[i + 6]]);
+        let target = (text_rva as i64 + i as i64 + 7 + disp as i64) as u64;
+        if targets.contains(&target) {
+            out.push((text_rva + i as u64, target));
+        }
+    }
+    out
+}
+
+/// Per-anchor probe result.
+#[derive(Debug, Clone)]
+pub struct AnchorReport {
+    pub name: &'static str,
+    /// `(file_offset, rva, run_start_rva)` per occurrence.
+    pub hits: Vec<(u64, u64, u64)>,
+}
+
+/// Full probe result for one image.
+#[derive(Debug, Clone)]
+pub struct ProbeReport {
+    pub sections: Vec<Section>,
+    pub anchors: Vec<AnchorReport>,
+    /// `(code_rva, target_rva, anchor_name)`, sorted by code RVA.
+    pub xrefs: Vec<(u64, u64, &'static str)>,
+}
+
+/// Run the anchor + xref probe over a full PE image held in memory.
+pub fn probe(data: &[u8]) -> Result<ProbeReport, String> {
+    let sections = parse_pe_sections(data)?;
+    let mut anchors = Vec::new();
+    // target RVA -> anchor name (pattern RVA and run-start RVA both count)
+    let mut target_names: HashMap<u64, &'static str> = HashMap::new();
+    for anchor in ANCHORS {
+        let mut hits = Vec::new();
+        for off in find_all(data, anchor.needle.as_bytes()) {
+            let Some((_, rva)) = offset_to_rva(&sections, off) else {
+                continue;
+            };
+            let (_, run_rva) = offset_to_rva(&sections, run_start(data, off as usize) as u64)
+                .unwrap_or((usize::MAX, rva));
+            hits.push((off, rva, run_rva));
+            target_names.insert(rva, anchor.name);
+            target_names.insert(run_rva, anchor.name);
+        }
+        anchors.push(AnchorReport {
+            name: anchor.name,
+            hits,
+        });
+    }
+
+    let mut xrefs = Vec::new();
+    if let Some(text) = sections.iter().find(|s| s.name == ".text") {
+        let start = text.raw_ptr as usize;
+        let end = start.saturating_add(text.raw_size as usize).min(data.len());
+        if start < end {
+            let targets: std::collections::HashSet<u64> = target_names.keys().copied().collect();
+            for (code_rva, target_rva) in
+                find_lea_xrefs(&data[start..end], text.virtual_address, &targets)
+            {
+                if let Some(name) = target_names.get(&target_rva) {
+                    xrefs.push((code_rva, target_rva, name));
+                }
+            }
+        }
+    }
+    xrefs.sort();
+    Ok(ProbeReport {
+        sections,
+        anchors,
+        xrefs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn find_all_and_run_start() {
+        let data = b"\0\0external/path\\app_theme.rs\0storage::app_theme::X\0";
+        let hits = find_all(data, b"app_theme.rs");
+        assert_eq!(hits, vec![20]);
+        assert_eq!(run_start(data, hits[0] as usize), 2);
+        assert!(find_all(data, b"absent").is_empty());
+        assert!(find_all(data, b"").is_empty());
+    }
+
+    #[test]
+    fn lea_xref_detection() {
+        // lea rcx, [rip+0x10] at RVA 0x1000 -> target 0x1000+7+0x10 = 0x1017
+        let mut text = vec![0x90u8; 32];
+        text[0] = 0x48;
+        text[1] = 0x8d;
+        text[2] = 0x0d; // mod=00 reg=1 rm=101
+        text[3..7].copy_from_slice(&0x10i32.to_le_bytes());
+        let targets: HashSet<u64> = [0x1017].into_iter().collect();
+        assert_eq!(find_lea_xrefs(&text, 0x1000, &targets), vec![(0x1000, 0x1017)]);
+        // Wrong mod bits (mod=01) must not match.
+        text[2] = 0x4d;
+        assert!(find_lea_xrefs(&text, 0x1000, &targets).is_empty());
+    }
+
+    #[test]
+    fn anchors_are_well_formed() {
+        assert!(!ANCHORS.is_empty());
+        let mut names = Vec::new();
+        for anchor in ANCHORS {
+            assert!(!anchor.name.is_empty() && !anchor.needle.is_empty());
+            assert!(!names.contains(&anchor.name), "duplicate anchor name");
+            names.push(anchor.name);
+        }
+    }
+}

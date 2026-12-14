@@ -25,6 +25,10 @@ USAGE:\n\
       [mitm-experimental only, OFF by default] Generate/load the per-install local CA.\n\
   kryvcord plugins [list|enable <id>|disable <id>]\n\
       List built-in plugins or toggle them (persisted in config.json).\n\
+  kryvcord themes [list|show <name>|set <name>|clear]\n\
+      List/show/select local themes (JSON files in <config dir>/themes).\n\
+      v0.1 stores the selection locally only: applying a theme to the\n\
+      Phoenix UI is blocked pending a per-build GPUI locator.\n\
   kryvcord proxy [--port 18080]\n\
       [mitm-experimental only, OFF by default] Run the MITM proxy only.\n\
   kryvcord launch [--exe <path>] [--dll <path>] [--port 18080] [--no-proxy] [--no-loader] [-- <discord args>]\n\
@@ -98,8 +102,24 @@ fn cmd_doctor() -> Result<(), String> {
         Some(exe) => {
             let size = std::fs::metadata(exe).map(|m| m.len()).unwrap_or(0);
             println!("using first found: {} ({} bytes)", exe.display(), size);
-            if let Some(hash) = sha256_hex_of_file(exe) {
+            let hash = sha256_hex_of_file(exe);
+            if let Some(hash) = &hash {
                 println!("exe sha256: {hash}");
+            }
+            let exe_name = exe
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let known = hash
+                .as_deref()
+                .and_then(kryvcord_core::builds::known_by_sha256)
+                .or_else(|| kryvcord_core::builds::known_by_exe(&exe_name, size));
+            match known {
+                Some(build) => println!(
+                    "known build: {} (pinned fingerprint; no GPUI locators yet — UI features inactive, fail-soft)",
+                    build.version
+                ),
+                None => println!("known build: no (unknown/unpinned Phoenix build; UI features inactive)"),
             }
         }
         None => println!(
@@ -211,6 +231,73 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
         }
         Some(other) => Err(format!(
             "unknown plugins subcommand: {other} (try list|enable|disable)"
+        )),
+    }
+}
+
+fn cmd_themes(args: &[String]) -> Result<(), String> {
+    use kryvcord_core::theme;
+
+    let dir = theme::themes_dir();
+    let mut registry = load_registry();
+    let active = registry.config().theme.clone();
+    match args.first().map(|s| s.as_str()) {
+        None | Some("list") => {
+            println!("themes dir: {}", dir.display());
+            for t in theme::builtin_themes() {
+                let mark = if active.as_deref() == Some(t.name.as_str()) { "*" } else { " " };
+                println!("[{mark}] {:<16} (built-in, {} colors)", t.name, t.colors.len());
+            }
+            for path in theme::theme_files(&dir) {
+                match theme::Theme::load(&path) {
+                    Ok(t) => {
+                        let mark = if active.as_deref() == Some(t.name.as_str()) { "*" } else { " " };
+                        println!("[{mark}] {:<16} ({} colors)  {}", t.name, t.colors.len(), path.display());
+                    }
+                    Err(e) => println!("[!] invalid theme file {}: {e}", path.display()),
+                }
+            }
+            if active.is_some() {
+                println!("* = selected (stored locally in config.json)");
+            }
+            println!("note: applying themes to the Phoenix UI is blocked pending a per-build GPUI locator (v0.1)");
+            Ok(())
+        }
+        Some("show") => {
+            let name = args
+                .get(1)
+                .ok_or_else(|| "usage: kryvcord themes show <name>".to_string())?;
+            match theme::find_theme(&dir, name)? {
+                Some(t) => {
+                    println!("{}", serde_json::to_string_pretty(&t).map_err(|e| e.to_string())?);
+                    Ok(())
+                }
+                None => Err(format!("unknown theme: {name}")),
+            }
+        }
+        Some("set") => {
+            let name = args
+                .get(1)
+                .ok_or_else(|| "usage: kryvcord themes set <name>".to_string())?;
+            match theme::find_theme(&dir, name)? {
+                Some(_) => {
+                    registry.config_mut().theme = Some(name.clone());
+                    save_registry(&registry)?;
+                    println!("theme {name} selected (saved to {})", config_path().display());
+                    println!("note: not applied to Phoenix yet — needs a GPUI locator for your build (blocked in v0.1)");
+                    Ok(())
+                }
+                None => Err(format!("unknown theme: {name}")),
+            }
+        }
+        Some("clear") => {
+            registry.config_mut().theme = None;
+            save_registry(&registry)?;
+            println!("theme selection cleared");
+            Ok(())
+        }
+        Some(other) => Err(format!(
+            "unknown themes subcommand: {other} (try list|show|set|clear)"
         )),
     }
 }
@@ -353,6 +440,7 @@ async fn run() -> Result<(), String> {
         Some("doctor") => cmd_doctor(),
         Some("ca") => cmd_ca(),
         Some("plugins") => cmd_plugins(&args[1..]),
+        Some("themes") => cmd_themes(&args[1..]),
         Some("proxy") => cmd_proxy(&args[1..]).await,
         Some("launch") => cmd_launch(&args[1..]).await,
         Some(other) => {

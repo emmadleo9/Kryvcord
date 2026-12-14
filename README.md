@@ -48,7 +48,14 @@ Chromium, and no webpack bundle to patch. > **⚠️ MITM proxy is DISABLED by d
 - Windows launcher (suspended process + `LoadLibraryW` APC, files on disk
   are never patched) and loader DLL skeleton (`kryvcord-launcher`,
   `kryvcord-loader`)
-- CLI: `doctor`, `ca`, `plugins`, `proxy`, `launch`
+- Local theme config loader (`kryvcord-core::theme`): JSON palettes in
+  `%LOCALAPPDATA%\Kryvcord\themes\*.json`, validated and selectable via
+  `kryvcord themes`. **Storing/selecting only — applying a theme to the
+  Phoenix UI is blocked pending a per-build GPUI locator (none exists yet).**
+- Pinned Phoenix build recognition (`kryvcord-core::builds`): `phoenix-2.0.101321`
+  by exe size + SHA-256, reported by `kryvcord doctor` and the loader.
+  Recognition only — still no locators for any build, loader fails soft.
+- CLI: `doctor`, `ca`, `plugins`, `themes`, `proxy`, `launch`
 
 **Not yet implemented** (see `docs/ARCHITECTURE.md` roadmap):
 

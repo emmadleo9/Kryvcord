@@ -96,6 +96,18 @@ install): GPUI builder interception for a Kryvcord settings page, message
 rendering decorations, and a settings storage bridge so the in-process
 registry and the proxy registry share one config file.
 
+Milestone status: one build is pinned by fingerprint
+(`phoenix-2.0.101321`, exe size + SHA-256 in `kryvcord-core::builds`,
+reported by `kryvcord doctor` and the loader) but **no locator has been
+built for it yet** — the loader still fails soft for every build. The
+local theme config loader (`kryvcord-core::theme`, JSON palettes in
+`<config_dir>/themes/`, selected via `kryvcord themes set`) is the
+config half of theming; applying it waits on a theme/GPUI-builder
+locator for a pinned build. Locators for other UI features (message
+rendering for hide-blocked, notification path for sounds/filters) are
+blocked the same way — there is no `UiAction` emitter and no GPUI hook
+API in Phoenix to build against today.
+
 ### Plugin model
 
 One event/verdict contract (`kryvcord-api`) for every transport:

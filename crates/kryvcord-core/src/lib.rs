@@ -10,6 +10,9 @@
 //! A plugin is only called for event kinds it both `wants` and declared
 //! as a [`Permission`] in its manifest.
 
+pub mod builds;
+pub mod theme;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +33,11 @@ pub struct Config {
     /// Per-plugin persistent KV store: `kv[plugin_id][key]`.
     #[serde(default)]
     pub kv: HashMap<String, HashMap<String, Value>>,
+    /// Selected local theme name (see [`theme`]). Stored locally only in
+    /// v0.1: applying it to the Phoenix UI needs a GPUI locator that does
+    /// not exist yet, so this currently has no visible effect.
+    #[serde(default)]
+    pub theme: Option<String>,
 }
 
 impl Config {
