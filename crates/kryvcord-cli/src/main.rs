@@ -1,0 +1,345 @@
+//! `kryvcord` CLI: doctor / ca / plugins / proxy / launch.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use kryvcord_core::{config_dir, Registry};
+use sha2::{Digest, Sha256};
+use tokio::sync::Mutex;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn print_help() {
+    println!(
+        "kryvcord {VERSION} — client mod platform for Discord Phoenix (official Rust client)\n\
+\n\
+USAGE:\n\
+  kryvcord doctor\n\
+      Check Phoenix install, CA status, and build artifacts.\n\
+  kryvcord ca\n\
+      Generate/load the per-install local CA and show trust instructions.\n\
+  kryvcord plugins [list|enable <id>|disable <id>]\n\
+      List built-in plugins or toggle them (persisted in config.json).\n\
+  kryvcord proxy [--port 18080]\n\
+      Run the MITM proxy only (point Phoenix at it with --proxy-server).\n\
+  kryvcord launch [--exe <path>] [--dll <path>] [--port 18080] [--no-proxy] [--no-loader] [-- <discord args>]\n\
+      Launch official Phoenix with the proxy and (on Windows) the loader DLL.\n\
+\n\
+Requires a legitimate Phoenix install (Discord Settings → Phoenix, Nitro\n\
+Early Access or free rollout). Kryvcord never patches Discord files.\n"
+    );
+}
+
+fn config_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+fn load_registry() -> Registry {
+    let mut registry = Registry::load(&config_path());
+    kryvcord_plugins::register_builtins(&mut registry);
+    registry
+}
+
+fn save_registry(registry: &Registry) -> Result<(), String> {
+    registry
+        .config()
+        .save(&config_path())
+        .map_err(|e| format!("saving {}: {e}", config_path().display()))
+}
+
+fn sha256_hex_of_file(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        use std::io::Read;
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":"),
+    )
+}
+
+fn cmd_doctor() -> Result<(), String> {
+    println!("kryvcord {VERSION}");
+    let dir = config_dir();
+    println!("config dir : {}", dir.display());
+    println!(
+        "config file: {} {}",
+        config_path().display(),
+        if config_path().exists() { "(exists)" } else { "(defaults)" }
+    );
+
+    println!("\nPhoenix candidates:");
+    let mut found = None;
+    for candidate in kryvcord_launcher::default_discord_candidates() {
+        let exists = candidate.exists();
+        println!("  [{}] {}", if exists { "ok" } else { "  " }, candidate.display());
+        if exists && found.is_none() {
+            found = Some(candidate);
+        }
+    }
+    match &found {
+        Some(exe) => {
+            let size = std::fs::metadata(exe).map(|m| m.len()).unwrap_or(0);
+            println!("using first found: {} ({} bytes)", exe.display(), size);
+            if let Some(hash) = sha256_hex_of_file(exe) {
+                println!("exe sha256: {hash}");
+            }
+        }
+        None => println!(
+            "  -> no Phoenix found. Enable Phoenix in Discord (Settings → Phoenix), \
+             or pass --exe <path> to launch."
+        ),
+    }
+
+    println!("\nLocal CA:");
+    let ca_dir = dir.join("ca");
+    let cert = ca_dir.join(kryvcord_proxy::ca::CA_CERT_FILE);
+    let key = ca_dir.join(kryvcord_proxy::ca::CA_KEY_FILE);
+    if cert.exists() && key.exists() {
+        match kryvcord_proxy::ca::Ca::load_or_generate(&ca_dir) {
+            Ok(ca) => println!("  fingerprint: {}", ca.fingerprint()),
+            Err(e) => println!("  error loading CA: {e}"),
+        }
+    } else {
+        println!("  not created yet — run `kryvcord ca`");
+    }
+
+    println!("\nLoader DLL candidates:");
+    for candidate in kryvcord_launcher::default_dll_candidates() {
+        println!(
+            "  [{}] {}",
+            if candidate.exists() { "ok" } else { "  " },
+            candidate.display()
+        );
+    }
+
+    println!("\nPlugins:");
+    let registry = load_registry();
+    for manifest in registry.manifests() {
+        let enabled = registry.is_enabled(&manifest.id).unwrap_or(false);
+        println!(
+            "  [{}] {:<16} {}",
+            if enabled { "x" } else { " " },
+            manifest.id,
+            manifest.name
+        );
+    }
+    Ok(())
+}
+
+fn cmd_ca() -> Result<(), String> {
+    let dir = config_dir();
+    let ca = kryvcord_proxy::ensure_ca(&dir).map_err(|e| e.to_string())?;
+    let cert = ca.dir.join(kryvcord_proxy::ca::CA_CERT_FILE);
+    println!("CA certificate : {}", cert.display());
+    println!("CA private key : {} (keep private!)", ca.dir.join(kryvcord_proxy::ca::CA_KEY_FILE).display());
+    println!("SHA-256 fingerprint: {}", ca.fingerprint());
+    println!("\nTrust this CA for your Windows user account only:");
+    println!("  certutil -addstore -user Root \"{}\"", cert.display());
+    println!("Remove it again with:");
+    println!("  certutil -delstore -user Root \"Kryvcord Local CA\"");
+    println!("\nThe certificate is name-constrained to discord.com, discordapp.com and discord.gg.");
+    Ok(())
+}
+
+fn cmd_plugins(args: &[String]) -> Result<(), String> {
+    let mut registry = load_registry();
+    match args.first().map(|s| s.as_str()) {
+        None | Some("list") => {
+            for manifest in registry.manifests() {
+                let enabled = registry.is_enabled(&manifest.id).unwrap_or(false);
+                let perms: Vec<String> = manifest
+                    .permissions
+                    .iter()
+                    .map(|p| format!("{:?}", p))
+                    .collect();
+                println!(
+                    "[{}] {:<16} {:<18} default={}  {}\n     {}",
+                    if enabled { "x" } else { " " },
+                    manifest.id,
+                    manifest.name,
+                    manifest.enabled_by_default,
+                    perms.join(", "),
+                    manifest.description
+                );
+            }
+            Ok(())
+        }
+        Some("enable") | Some("disable") => {
+            let id = args
+                .get(1)
+                .ok_or_else(|| "usage: kryvcord plugins enable|disable <id>".to_string())?;
+            let enable = args[0] == "enable";
+            if registry.set_enabled(id, enable) {
+                save_registry(&registry)?;
+                println!("plugin {id} {}", if enable { "enabled" } else { "disabled" });
+                Ok(())
+            } else {
+                Err(format!("unknown plugin id: {id}"))
+            }
+        }
+        Some(other) => Err(format!(
+            "unknown plugins subcommand: {other} (try list|enable|disable)"
+        )),
+    }
+}
+
+fn parse_port(args: &[String]) -> Result<u16, String> {
+    let mut port = 18080u16;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--port" {
+            let next = args.get(i + 1).ok_or("missing value for --port")?;
+            port = next.parse().map_err(|_| format!("invalid port: {next}"))?;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(port)
+}
+
+async fn cmd_proxy(args: &[String]) -> Result<(), String> {
+    let port = parse_port(args)?;
+    let registry = Arc::new(Mutex::new(load_registry()));
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    println!("proxy on http://{addr} — point Phoenix at it with --proxy-server=http://{addr}");
+    let dir = config_dir();
+    tokio::select! {
+        result = kryvcord_proxy::run(addr, registry, &dir) => {
+            result.map_err(|e| e.to_string())
+        }
+        _ = tokio::signal::ctrl_c() => {
+            println!("\nshutting down proxy");
+            Ok(())
+        }
+    }
+}
+
+fn flag_value(args: &[String], name: &str) -> Option<String> {
+    args.windows(2)
+        .find(|w| w[0] == name)
+        .map(|w| w[1].clone())
+}
+
+fn has_flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+async fn cmd_launch(args: &[String]) -> Result<(), String> {
+    let (flag_args, discord_args): (&[String], &[String]) =
+        match args.iter().position(|a| a == "--") {
+            Some(idx) => (&args[..idx], &args[idx + 1..]),
+            None => (args, &[]),
+        };
+
+    let exe: PathBuf = match flag_value(flag_args, "--exe") {
+        Some(p) => PathBuf::from(p),
+        None => kryvcord_launcher::default_discord_candidates()
+            .into_iter()
+            .find(|p| p.exists())
+            .ok_or_else(|| {
+                "no Phoenix executable found (run `kryvcord doctor`); \
+                 enable Phoenix in Discord Settings or pass --exe <path>"
+                    .to_string()
+            })?,
+    };
+
+    let no_proxy = has_flag(flag_args, "--no-proxy");
+    let no_loader = has_flag(flag_args, "--no-loader");
+    let port = parse_port(flag_args)?;
+
+    let mut final_args: Vec<String> = discord_args.to_vec();
+    let mut proxy_handle = None;
+    if !no_proxy {
+        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+        let registry = Arc::new(Mutex::new(load_registry()));
+        let dir = config_dir();
+        proxy_handle = Some(tokio::spawn(async move {
+            let _ = kryvcord_proxy::run(addr, registry, &dir).await;
+        }));
+        if !final_args.iter().any(|a| a.starts_with("--proxy-server")) {
+            final_args.push(format!("--proxy-server=http://127.0.0.1:{port}"));
+        }
+        // The proxy needs a moment to bind before Phoenix connects.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+
+    let dll: Option<PathBuf> = if no_loader {
+        None
+    } else {
+        match flag_value(flag_args, "--dll") {
+            Some(p) => Some(PathBuf::from(p)),
+            None => kryvcord_launcher::default_dll_candidates()
+                .into_iter()
+                .find(|p| p.exists()),
+        }
+    };
+    if !no_loader && dll.is_none() {
+        eprintln!(
+            "[kryvcord] warning: kryvcord.dll not found — launching without the in-process loader (network layer only)"
+        );
+    }
+
+    let pid = kryvcord_launcher::launch(&exe, dll.as_deref(), &final_args)?;
+    println!("launched {} (pid {pid})", exe.display());
+
+    if let Some(_proxy) = proxy_handle {
+        println!("proxy running — press Ctrl+C to stop Kryvcord (Discord keeps running)");
+        tokio::signal::ctrl_c()
+            .await
+            .map_err(|e| format!("waiting for Ctrl+C: {e}"))?;
+        println!("shutting down proxy");
+    }
+    Ok(())
+}
+
+async fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(|s| s.as_str()) {
+        None | Some("--help") | Some("-h") | Some("help") => {
+            print_help();
+            Ok(())
+        }
+        Some("doctor") => cmd_doctor(),
+        Some("ca") => cmd_ca(),
+        Some("plugins") => cmd_plugins(&args[1..]),
+        Some("proxy") => cmd_proxy(&args[1..]).await,
+        Some("launch") => cmd_launch(&args[1..]).await,
+        Some(other) => {
+            eprintln!("unknown command: {other}\n");
+            print_help();
+            Err(format!("unknown command: {other}"))
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("failed to start tokio runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("kryvcord: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

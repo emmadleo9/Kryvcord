@@ -1,0 +1,138 @@
+# Kryvcord architecture
+
+## Why Vencord's approach cannot work on Phoenix
+
+| | Electron Discord (Vencord) | Discord Phoenix (Kryvcord) |
+|---|---|---|
+| UI runtime | Chromium renderer + React | Native GPUI (Zed's Rust UI framework), GPU-rendered |
+| JS available | Yes — plugins are JS/TS | **None.** No JS engine, no DOM, no webpack |
+| Mod entry point | Patch `app.asar`, inject renderer bundle | Nothing official; no stable plugin ABI |
+| Binary | Packaged JS (signed updates) | Single native Rust executable, closed-source, builds change often |
+| Update cadence | Slow, patchable | Weekly-ish; any hard-coded offset breaks |
+
+Conclusion: a Phoenix mod platform must (a) depend as little as possible on
+Phoenix internals, and (b) treat every in-process hook as per-build and
+fail-soft. Prior art in this space (studied, not copied): **Sunbird**
+(in-process loader + QuickJS/WASM plugins + GPUI hooks) and **PhoeCord**
+(MITM proxy layer + in-process loader, structural locators instead of byte
+patterns).
+
+## Two-layer design
+
+```
+                    ┌──────────────────────────────┐
+  Phoenix exe       │  kryvcord-launcher           │
+  (official,        │  CreateProcess(SUSPENDED)    │
+   unmodified) ───► │  QueueUserAPC(LoadLibraryW)  │
+                    └──────────────┬───────────────┘
+                                   │ kryvcord.dll already loaded before main()
+                    ┌──────────────▼───────────────┐
+                    │  kryvcord-loader (in-process)│  Layer 2: UI hooks (planned)
+                    │  structural locators,        │  FAIL-SOFT per build:
+                    │  GPUI builders, settings UI  │  unknown build ⇒ log + no-op
+                    └──────────────────────────────┘
+
+  Phoenix network ─► http(s)://127.0.0.1:18080  (--proxy-server flag)
+                    ┌──────────────────────────────┐
+                    │  kryvcord-proxy (MITM)       │  Layer 1: network (primary)
+                    │  REST + Gateway zlib-stream  │  depends only on wire protocol
+                    └──────────────┬───────────────┘
+                                   │ Event / Verdict
+                    ┌──────────────▼───────────────┐
+                    │  kryvcord-core Registry      │
+                    │  kryvcord-plugins (built-ins)│
+                    └──────────────────────────────┘
+```
+
+### Layer 1 — network (implemented in v0.1)
+
+- Phoenix is launched with `--proxy-server=127.0.0.1:<port>` (the flag Phoenix
+  honours; it also honours the OS certificate store, which is how the local CA
+  is trusted).
+- Only Discord hosts are intercepted (`discord.com`, `discordapp.com`,
+  `discord.gg` and subdomains). Everything else is a CONNECT tunnel.
+- TLS is terminated with leaf certificates signed by a **per-install CA**
+  (`%LOCALAPPDATA%\Kryvcord\ca\`). The CA certificate carries X.509 **name
+  constraints** permitting only the three Discord domains above, so the key
+  cannot be used to mint trusted certs for other sites even if leaked.
+- REST: request/response bodies that parse as JSON become
+  `Event::RestRequest` / `Event::RestResponse`. Non-JSON bodies always pass
+  through byte-identical.
+- Gateway (server→client): the `zlib-stream` connection is decoded with a
+  **streaming** inflater owned by the proxy from the first frame, each
+  complete JSON payload runs the plugin chain as `GatewayDispatch`, and the
+  result is re-encoded with the proxy's own streaming compressor. Because the
+  proxy owns both sides of the stream from frame one, a modified/dropped
+  payload can never desync the client's inflater. Compression negotiated as
+  `zstd-stream` (or plain `json`) is passed through with JSON-only handling
+  for text frames — full zstd-stream support is a roadmap item.
+- Gateway (client→server): plain JSON/text frames run as `GatewaySend`
+  (e.g. Silent Typing drops the REST typing call; payload edits apply here).
+
+### Layer 2 — in-process (skeleton in v0.1, hooks are roadmap)
+
+Nothing in this layer may crash or noticeably slow Phoenix:
+
+1. DLL entry does the minimum under the loader lock (disable thread
+   notifications, spawn one thread).
+2. The thread identifies the exact Phoenix build (exe size + SHA-256).
+3. Hooks are located **structurally** (export-name/type-shape/known-caller
+   chains), never by raw byte-pattern AOB scans of a single build.
+4. A locator that finds nothing, or a build with no locator set, disables
+   only that feature and logs why. The network layer is unaffected.
+
+Planned hooks (per Phoenix build, discovered against a legitimate local
+install): GPUI builder interception for a Kryvcord settings page, message
+rendering decorations, and a settings storage bridge so the in-process
+registry and the proxy registry share one config file.
+
+### Plugin model
+
+One event/verdict contract (`kryvcord-api`) for every transport:
+
+- `Pass` — continue down the chain unchanged
+- `Changed(payload)` — replace payload, continue
+- `Drop` — swallow the event (REST: answered locally with 204)
+- `Reply { status, body }` — answer locally, never hit the network
+
+Plugins declare **permissions** per event kind; the registry refuses to call
+a plugin for a kind it did not declare. Built-in native plugins ship in
+`kryvcord-plugins`. Roadmap transports for third-party plugins, in order:
+(1) QuickJS JavaScript plugins against a `Kryvcord` global mirroring this
+API, (2) WebAssembly (WIT-typed) plugins for sandboxed native code.
+
+### Safety rules (non-negotiable)
+
+- Never patch Phoenix files on disk; never ship Discord binaries or assets.
+- Never bypass Phoenix's access gate; a legitimate install is required.
+- A plugin panic or error degrades to `Pass` (traffic flows), never to a
+  broken client. (Native built-ins are panic-contained by the registry's
+  `catch_unwind` in the proxy path — see roadmap.)
+- The CA private key stays in the per-user config dir; the proxy binds
+  127.0.0.1 only.
+
+## Roadmap
+
+- **M1 (v0.1, this tree):** core engine + built-ins + REST/Gateway proxy +
+  Windows launcher/loader skeleton. `cargo test` green without Phoenix.
+- **M2:** Validate against a real Phoenix install (legitimately obtained):
+  proxy handshake, REST shapes, gateway encoding actually negotiated
+  (ident-heavy `/users/@me` identify is the usual first break); zstd-stream
+  decode/re-encode if Phoenix negotiates it.
+- **M3:** Structural locators for the first Phoenix build → Kryvcord settings
+  page injected into GPUI builders; loader/proxy share one registry.
+- **M4:** QuickJS plugin runtime + `kryvcord.d.ts` authoring types; plugin
+  folders with `plugin.toml` manifests (`id`, `name`, `description`,
+  `permissions`, `entry`).
+- **M5:** WASM plugin transport (capability-gated host functions mirroring
+  the `Host` trait), plugin store UI, auto-update of locators per build.
+
+## References (prior art, reimplemented concepts only)
+
+- Sunbird — client modification & plugin platform for Phoenix (loader,
+  QuickJS, WASM): https://github.com/sunbird-tools/sunbird
+- PhoeCord — MITM-proxy-first mod for Phoenix, structural locators, the
+  "fail small" rule, and its write-up "Modding the new Discord client":
+  https://github.com/itsKPHO/PhoeCord
+- Discord Phoenix coverage (Ars Technica, Dec 2026): frontend rewritten from
+  Electron/React Native to Rust + GPUI.

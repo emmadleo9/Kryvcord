@@ -1,0 +1,18 @@
+[package]
+name = "kryvcord-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kryvcord"
+path = "src/main.rs"
+
+[dependencies]
+kryvcord-api = { path = "../kryvcord-api" }
+kryvcord-core = { path = "../kryvcord-core" }
+kryvcord-plugins = { path = "../kryvcord-plugins" }
+kryvcord-proxy = { path = "../kryvcord-proxy" }
+kryvcord-launcher = { path = "../kryvcord-launcher" }
+serde_json = "1"
+tokio.workspace = true
+sha2 = "0.10"

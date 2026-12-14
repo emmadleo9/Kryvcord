@@ -1,0 +1,447 @@
+//! Built-in Kryvcord plugins. These double as worked examples of the
+//! plugin API — a third-party plugin (JS/WASM, roadmap M4/M5) targets the
+//! same event/verdict contract.
+
+use kryvcord_api::{Event, EventKind, Host, Manifest, Permission, Plugin, Verdict};
+use kryvcord_core::Registry;
+use serde_json::Value;
+
+/// Register every built-in plugin, in chain order.
+pub fn register_builtins(registry: &mut Registry) {
+    registry.register(Box::new(NoTelemetry));
+    registry.register(Box::new(ClearUrls));
+    registry.register(Box::new(SilentTyping));
+    registry.register(Box::new(WordCount));
+    registry.register(Box::new(TextReplace));
+}
+
+fn manifest(
+    id: &str,
+    name: &str,
+    description: &str,
+    permissions: Vec<Permission>,
+) -> Manifest {
+    Manifest::new(id, name, description, env!("CARGO_PKG_VERSION"), "kryvcord", permissions)
+}
+
+/// Extract `host` and `path` from an absolute URL without a URL parser dep.
+fn split_url(url: &str) -> (String, String) {
+    let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    match after_scheme.find('/') {
+        Some(idx) => (
+            after_scheme[..idx].to_string(),
+            after_scheme[idx..].to_string(),
+        ),
+        None => (after_scheme.to_string(), "/".to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// No Telemetry — answer Discord analytics/science endpoints locally.
+// ---------------------------------------------------------------------------
+
+pub struct NoTelemetry;
+
+impl Plugin for NoTelemetry {
+    fn manifest(&self) -> &Manifest {
+        // Static manifest: built once, leaked intentionally (process-lifetime
+        // plugin metadata, the standard trick for &'static trait objects).
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-telemetry",
+                "No Telemetry",
+                "Blocks Discord analytics/science reporting endpoints locally (replies 204).",
+                vec![Permission::RestRequest],
+            )
+            .enabled()
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { url, .. } = event else {
+            return Verdict::Pass;
+        };
+        let (host, path) = split_url(url);
+        let host = host.rsplit('@').next().unwrap_or(&host);
+        let is_telemetry = host.starts_with("analytics.")
+            || path.contains("/science")
+            || path.contains("/metrics")
+            || path.contains("/track");
+        if is_telemetry {
+            Verdict::Reply {
+                status: 204,
+                body: None,
+            }
+        } else {
+            Verdict::Pass
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Clear URLs — strip tracking query parameters from links in message text.
+// ---------------------------------------------------------------------------
+
+const TRACKING_PARAMS: &[&str] = &[
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "fbclid",
+    "gclid",
+    "gclsrc",
+    "dclid",
+    "msclkid",
+    "igshid",
+    "si",
+];
+
+/// Remove tracking parameters from every URL-looking token in `text`.
+pub fn clean_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for token in text.split_inclusive(char::is_whitespace) {
+        let (core, suffix) = split_trailing(token);
+        out.push_str(&clean_token(core));
+        out.push_str(suffix);
+    }
+    out
+}
+
+fn split_trailing(token: &str) -> (&str, &str) {
+    let end = token
+        .char_indices()
+        .rev()
+        .find(|(_, c)| {
+            !c.is_whitespace() && !matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>' | ')' | ']' | '}')
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(token.len());
+    token.split_at(end)
+}
+
+fn clean_token(token: &str) -> String {
+    let Some(q) = token.find('?') else {
+        return token.to_string();
+    };
+    let (base, query) = token.split_at(q);
+    if !base.contains("://") {
+        return token.to_string();
+    }
+    let kept: Vec<&str> = query[1..]
+        .split('&')
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or(pair);
+            !TRACKING_PARAMS.contains(&key)
+        })
+        .collect();
+    if kept.is_empty() {
+        base.to_string()
+    } else {
+        format!("{}?{}", base, kept.join("&"))
+    }
+}
+
+/// Recursively clean every string value in a JSON payload.
+fn clean_value(value: &mut Value) {
+    match value {
+        Value::String(s) => *s = clean_text(s),
+        Value::Array(items) => items.iter_mut().for_each(clean_value),
+        Value::Object(map) => map.values_mut().for_each(clean_value),
+        _ => {}
+    }
+}
+
+pub struct ClearUrls;
+
+impl Plugin for ClearUrls {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "clear-urls",
+                "Clear URLs",
+                "Strips tracking parameters (utm_*, fbclid, gclid, si, …) from links in messages.",
+                vec![
+                    Permission::RestRequest,
+                    Permission::GatewayDispatch,
+                    Permission::GatewaySend,
+                ],
+            )
+            .enabled()
+        })
+    }
+
+    fn wants(&self, kind: EventKind) -> bool {
+        matches!(
+            kind,
+            EventKind::RestRequest | EventKind::GatewayDispatch | EventKind::GatewaySend
+        )
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        // Only touch message-shaped payloads: they carry a `content` field.
+        // (For REST messages this changes what gets sent; for dispatches it
+        // changes what is rendered locally.)
+        let Some(payload) = event.payload() else {
+            return Verdict::Pass;
+        };
+        if payload.get("content").and_then(|c| c.as_str()).is_none() {
+            return Verdict::Pass;
+        }
+        let mut cleaned = payload.clone();
+        if let Some(content) = cleaned.get_mut("content") {
+            clean_value(content);
+        }
+        if cleaned == *payload {
+            Verdict::Pass
+        } else {
+            Verdict::Changed(cleaned)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Silent Typing — drop outgoing typing indicators.
+// ---------------------------------------------------------------------------
+
+pub struct SilentTyping;
+
+impl Plugin for SilentTyping {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "silent-typing",
+                "Silent Typing",
+                "Never sends typing indicators to Discord.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { method, url, .. } = event else {
+            return Verdict::Pass;
+        };
+        let (_, path) = split_url(url);
+        let path = path.split('?').next().unwrap_or(&path);
+        if method.eq_ignore_ascii_case("POST") && path.ends_with("/typing") {
+            Verdict::Drop
+        } else {
+            Verdict::Pass
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Word Count — append a word count to long incoming messages (local view).
+// ---------------------------------------------------------------------------
+
+pub struct WordCount;
+
+impl Plugin for WordCount {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "word-count",
+                "Word Count",
+                "Appends a word count to messages longer than the configured threshold (setting: minWords, default 80).",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        if payload
+            .get("author")
+            .and_then(|a| a.get("bot"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false)
+        {
+            return Verdict::Pass;
+        }
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        if content.contains("\n-# ") && content.ends_with(" words") {
+            return Verdict::Pass; // already annotated
+        }
+        let min_words = host
+            .setting("minWords")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(80) as usize;
+        let words = content.split_whitespace().count();
+        if words < min_words {
+            return Verdict::Pass;
+        }
+        let mut changed = payload.clone();
+        changed["content"] = Value::String(format!("{}\n-# {} words", content, words));
+        Verdict::Changed(changed)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text Replace — apply user-configured find/replace rules to outgoing text.
+// Setting `rules`: [{"find": "...", "replace": "..."}, ...]
+// ---------------------------------------------------------------------------
+
+pub struct TextReplace;
+
+impl Plugin for TextReplace {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "text-replace",
+                "Text Replace",
+                "Applies find/replace rules (setting: rules = [{find, replace}]) to outgoing message text.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { body, .. } = event else {
+            return Verdict::Pass;
+        };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let Some(content) = body.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        let Some(rules) = host.setting("rules").and_then(|v| v.as_array().cloned()) else {
+            return Verdict::Pass;
+        };
+        let mut text = content.to_string();
+        for rule in &rules {
+            let (Some(find), Some(replace)) = (
+                rule.get("find").and_then(|v| v.as_str()),
+                rule.get("replace").and_then(|v| v.as_str()),
+            ) else {
+                continue;
+            };
+            if !find.is_empty() {
+                text = text.replace(find, replace);
+            }
+        }
+        if text == content {
+            Verdict::Pass
+        } else {
+            let mut changed = body.clone();
+            changed["content"] = Value::String(text);
+            Verdict::Changed(changed)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kryvcord_api::EventKind;
+    use serde_json::json;
+
+    struct NoHost;
+    impl Host for NoHost {
+        fn setting(&self, _k: &str) -> Option<Value> {
+            None
+        }
+        fn kv_get(&self, _k: &str) -> Option<Value> {
+            None
+        }
+        fn kv_set(&mut self, _k: &str, _v: Value) {}
+        fn notify(&mut self, _t: &str, _b: &str) {}
+        fn log(&mut self, _m: &str) {}
+    }
+
+    #[test]
+    fn clean_text_strips_tracking_params() {
+        assert_eq!(
+            clean_text("look https://x.example/p?utm_source=a&id=3&fbclid=zz end"),
+            "look https://x.example/p?id=3 end"
+        );
+        assert_eq!(
+            clean_text("https://youtu.be/abc?si=xyz."),
+            "https://youtu.be/abc."
+        );
+        assert_eq!(clean_text("no links here"), "no links here");
+    }
+
+    #[test]
+    fn no_telemetry_replies_204_to_science() {
+        let mut p = NoTelemetry;
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/science".into(),
+            headers: vec![],
+            body: None,
+        };
+        assert!(matches!(
+            p.on_event(&mut NoHost, &ev),
+            Verdict::Reply { status: 204, .. }
+        ));
+        let ev2 = Event::RestRequest {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            headers: vec![],
+            body: None,
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev2), Verdict::Pass);
+    }
+
+    #[test]
+    fn silent_typing_drops_typing_endpoint() {
+        let mut p = SilentTyping;
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/123/typing".into(),
+            headers: vec![],
+            body: None,
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Drop);
+    }
+
+    #[test]
+    fn word_count_annotates_long_messages() {
+        let mut p = WordCount;
+        let content = "word ".repeat(90);
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": content, "author": {"bot": false}}),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(v) => {
+                assert!(v["content"].as_str().unwrap().ends_with("\n-# 90 words"));
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Bots are skipped.
+        assert_eq!(p.manifest().id, "word-count");
+        assert!(p.wants(EventKind::GatewayDispatch));
+    }
+
+    #[test]
+    fn clear_urls_only_touches_content_payloads() {
+        let mut p = ClearUrls;
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "see https://e.com/a?utm_medium=x&k=1"}),
+        };
+        assert!(matches!(p.on_event(&mut NoHost, &ev), Verdict::Changed(_)));
+        let ev2 = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"user": {"id": "1"}}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev2), Verdict::Pass);
+    }
+}

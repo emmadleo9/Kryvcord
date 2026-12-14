@@ -1,0 +1,9 @@
+[package]
+name = "kryvcord-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kryvcord-api = { path = "../kryvcord-api" }
+serde.workspace = true
+serde_json.workspace = true
