@@ -108,6 +108,25 @@ rendering for hide-blocked, notification path for sounds/filters) are
 blocked the same way — there is no `UiAction` emitter and no GPUI hook
 API in Phoenix to build against today.
 
+Locator spike, step 1 (done, `kryvcord probe`): Phoenix ships no PDB
+(`discord-desktop.pdb` is referenced, not installed), but embedded Rust
+`file!()` paths and type-name strings survive in `.rdata`, and
+rip-relative `LEA` xrefs from `.text` pin them to code. For the pinned
+build `phoenix-2.0.101321` the probe (read-only, external; ~66s in debug
+against the 502 MB binary) finds all six theme anchors and 9 code xrefs,
+including: mana theme-tokens `themes.rs` path ← code `0xc05290e`;
+platform `app_theme.rs` ← `0x7c27212`; app-api `app_theme.rs` ←
+`0x8321c43`; `NewBadgeHold` entity type ← `0x7eb042f`/`0x7effca1`;
+Client Themes editor (i18n key + element-id prefix) ← `0x1d5fd6`,
+`0x27a010`, `0x28dc02`, `0x30ad86`. Disassembly of those neighborhoods
+shows i18n lookups, diagnostic/`Location` struct construction, and
+entity-type registration — real theme-module code regions, but no clean
+"apply theme" function pointer yet. Step 2 (not done) is function-level
+reversing around the mana `themes.rs` region (`0xc05xxxx`) to find theme
+struct construction/application, then a fail-soft patch/hook design.
+Phoenix already ships a Nitro Client Themes editor reusing the same
+`app_theme`/mana-tokens infrastructure, which is what these anchors hit.
+
 ### Plugin model
 
 One event/verdict contract (`kryvcord-api`) for every transport:

@@ -55,6 +55,10 @@ Chromium, and no webpack bundle to patch. > **⚠️ MITM proxy is DISABLED by d
 - Pinned Phoenix build recognition (`kryvcord-core::builds`): `phoenix-2.0.101321`
   by exe size + SHA-256, reported by `kryvcord doctor` and the loader.
   Recognition only — still no locators for any build, loader fails soft.
+- Locator spike step 1 (`kryvcord probe`): read-only external scan of a
+  Phoenix binary for theme anchors + LEA code xrefs. On the pinned build
+  it finds 6 anchors / 9 code sites (see `docs/ARCHITECTURE.md`). Hooking
+  itself is still blocked pending function-level reversing.
 - CLI: `doctor`, `ca`, `plugins`, `themes`, `proxy`, `launch`
 
 **Not yet implemented** (see `docs/ARCHITECTURE.md` roadmap):
