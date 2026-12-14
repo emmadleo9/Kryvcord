@@ -158,6 +158,14 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
                 xref.code_rva, xref.target_rva, xref.anchor
             ),
         }
+        if !xref.callers.is_empty() {
+            let shown: Vec<String> = xref.callers.iter().take(6).map(|c| format!("{c:#x}")).collect();
+            println!(
+                "    direct callers of func: {} ({})",
+                xref.callers.len(),
+                shown.join(", ")
+            );
+        }
     }
     println!("\nnote: anchors + xrefs locate theme code regions; an actual GPUI hook still needs disassembly of the surrounding functions (not done by this probe).");
     Ok(())
@@ -333,10 +341,18 @@ fn cmd_themes(args: &[String]) -> Result<(), String> {
                 println!("[{mark}] {:<16} (built-in, {} colors)", t.name, t.colors.len());
             }
             for path in theme::theme_files(&dir) {
-                match theme::Theme::load(&path) {
-                    Ok(t) => {
-                        let mark = if active.as_deref() == Some(t.name.as_str()) { "*" } else { " " };
-                        println!("[{mark}] {:<16} ({} colors)  {}", t.name, t.colors.len(), path.display());
+                match theme::Theme::load_many(&path) {
+                    Ok(themes) => {
+                        for t in &themes {
+                            let mark = if active.as_ref().is_some_and(|a| t.matches(a)) { "*" } else { " " };
+                            println!(
+                                "[{mark}] {:<16} (id {}, {} colors)  {}",
+                                t.name,
+                                t.effective_id(),
+                                t.colors.len(),
+                                path.display()
+                            );
+                        }
                     }
                     Err(e) => println!("[!] invalid theme file {}: {e}", path.display()),
                 }

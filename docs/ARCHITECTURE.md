@@ -138,6 +138,24 @@ themes. The app-api path xref proved to be blob proximity (the code
 actually loads a scheduled-messages format string sharing the packed
 `.rdata` run) — a reminder that anchors are candidates, not proof.
 
+Caller-chain step 3 findings: the mana parser function
+(`0xc05289f..0xc052a32`) is a serde-style visitor expecting a top-level
+`themes` array of 72-byte (`0x48`) theme structs (error string
+`no \`themes\` array`), and it has exactly one verified caller
+(`0xc0542c7` in `0xc054280..0xc05436a`). That loader parses a
+223,806-byte embedded JSON string at RVA `0x15cb6fd0` (verified by
+extraction: `{"name":"Mana", … "themes":[…4 themes…]}`, per theme
+`name/id/mode/colors` (752 entries)/`shadows` (16 hsla layers)/
+`high_contrast` (205-entry override palette)), converts the result via
+`0xc0526d9` into a 12,448-byte (`0x30a0`) registry struct, and panics
+with `built-in theme file parses` on error. Its only caller is a tiny
+thunk at `0xc0544d0` (the static/accessor entry point). `kryvcord
+probe` now also reports direct-call callers per xref function (byte
+scan; the mana chain above is disassembly-verified). Kryvcord's theme
+format is aligned to this schema (`id/mode/base/colors/shadows/
+high_contrast`, display `name`, wrapper files via `load_many`);
+applying still needs the consumption point past the `0xc0544d0` thunk.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented

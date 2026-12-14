@@ -257,6 +257,33 @@ pub fn function_at(funcs: &[RuntimeFunction], rva: u64) -> Option<&RuntimeFuncti
     }
 }
 
+/// Direct `call rel32` (`E8 disp32`) sites in `text` whose target is in
+/// `targets`. Returns `(code_rva, target_rva)` pairs in file order.
+/// Byte-pattern scan: overlapping false positives inside other
+/// instructions are possible (verify by disassembly when it matters);
+/// `E8` is a single byte, so false positives are rare in practice.
+pub fn find_direct_calls(
+    text: &[u8],
+    text_rva: u64,
+    targets: &std::collections::HashSet<u64>,
+) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    if text.len() < 5 {
+        return out;
+    }
+    for i in 0..=text.len() - 5 {
+        if text[i] != 0xe8 {
+            continue;
+        }
+        let disp = i32::from_le_bytes([text[i + 1], text[i + 2], text[i + 3], text[i + 4]]);
+        let target = (text_rva as i64 + i as i64 + 5 + disp as i64) as u64;
+        if targets.contains(&target) {
+            out.push((text_rva + i as u64, target));
+        }
+    }
+    out
+}
+
 /// One LEA code xref to an anchor.
 #[derive(Debug, Clone)]
 pub struct Xref {
@@ -265,6 +292,9 @@ pub struct Xref {
     pub anchor: &'static str,
     /// Containing function `(begin, end)` from `.pdata`, if known.
     pub function: Option<(u64, u64)>,
+    /// Direct-call sites calling this xref's containing function
+    /// (empty when the function is unknown or uncalled directly).
+    pub callers: Vec<u64>,
 }
 
 /// Full probe result for one image.
@@ -320,7 +350,37 @@ pub fn probe(data: &[u8]) -> Result<ProbeReport, String> {
                         target_rva,
                         anchor: name,
                         function: function_at(&funcs, code_rva).map(|f| (f.begin, f.end)),
+                        callers: Vec::new(),
                     });
+                }
+            }
+        }
+    }
+    // Attach direct callers of each xref's containing function (one pass).
+    if let Some(text) = sections.iter().find(|s| s.name == ".text") {
+        let begins: std::collections::HashSet<u64> = xrefs
+            .iter()
+            .filter_map(|x| x.function.map(|(b, _)| b))
+            .collect();
+        if !begins.is_empty() {
+            let start = text.raw_ptr as usize;
+            let end = start.saturating_add(text.raw_size as usize).min(data.len());
+            if start < end {
+                let mut by_begin: HashMap<u64, Vec<u64>> = HashMap::new();
+                for (code_rva, target_rva) in
+                    find_direct_calls(&data[start..end], text.virtual_address, &begins)
+                {
+                    let sites = by_begin.entry(target_rva).or_default();
+                    if sites.len() < 64 {
+                        sites.push(code_rva);
+                    }
+                }
+                for xref in &mut xrefs {
+                    if let Some((begin, _)) = xref.function {
+                        if let Some(sites) = by_begin.get(&begin) {
+                            xref.callers = sites.clone();
+                        }
+                    }
                 }
             }
         }
@@ -365,6 +425,20 @@ mod tests {
         // Wrong mod bits (mod=01) must not match.
         text[2] = 0x4d;
         assert!(find_lea_xrefs(&text, 0x1000, &targets).is_empty());
+    }
+
+    #[test]
+    fn direct_call_detection() {
+        // call rel32 at 0x1000 -> 0x2000: disp = 0x2000-0x1000-5 = 0xffb
+        let mut text = vec![0x90u8; 32];
+        text[0] = 0xe8;
+        text[1..5].copy_from_slice(&0xffbi32.to_le_bytes());
+        let targets: HashSet<u64> = [0x2000].into_iter().collect();
+        assert_eq!(
+            find_direct_calls(&text, 0x1000, &targets),
+            vec![(0x1000, 0x2000)]
+        );
+        assert!(find_direct_calls(&text, 0x1000, &HashSet::new()).is_empty());
     }
 
     #[test]
