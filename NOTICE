@@ -1,0 +1,39 @@
+Kryvcord — client mod platform for Discord Phoenix (official Rust client)
+
+Copyright (C) 2026 Kryvcord contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+---
+
+NOTICE
+
+Kryvcord is an UNOFFICIAL community project. It is NOT affiliated
+with, endorsed by, or sponsored by Discord Inc., Vencord, Sunbird,
+PhoeCord, or any related entity.
+
+Discord, Phoenix, GPUI, and related marks are trademarks of their
+respective owners.
+
+Client modification VIOLATES Discord's Terms of Service and can
+result in ACCOUNT TERMINATION. Use entirely at your own risk.
+
+Kryvcord does NOT bypass Discord's Phoenix access gate and contains
+NO Discord code or assets. You must have a legitimate Phoenix
+install (enable it in Discord Settings → Phoenix under Nitro Early
+Access, or wait for the free rollout) and launch that install.
+
+The local CA key never leaves your machine. The generated CA is
+constrained to *.discord.com, *.discordapp.com, and *.discord.gg —
+but still treat %LOCALAPPDATA%\Kryvcord\ca\ like a password.
