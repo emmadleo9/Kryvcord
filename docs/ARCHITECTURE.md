@@ -156,6 +156,20 @@ format is aligned to this schema (`id/mode/base/colors/shadows/
 high_contrast`, display `name`, wrapper files via `load_many`);
 applying still needs the consumption point past the `0xc0544d0` thunk.
 
+Consumption step 4 findings: the thunk (`0xc0544d0..0xc0544ea`) only
+adapts the loader's out-pointer argument and has **no direct callers
+and no LEA refs** — it is referenced once as a data pointer (VA64 in
+`.rdata` at `0x15cb6378`, paired with the loader pointer at
+`0x15cb6380`, beside `std::sync::once` descriptors from the pinned
+rustc commit `739adecd…`). The registry is therefore a
+`Once`/`OnceLock`-style static initialized once by the loader; there is
+no single consumption function to hook. Ranked intervention points for
+a future fail-soft loader hook: (1) the converter `0xc0526d9` output
+(the 12,448-byte registry struct, before it is copied into the static)
+— mutate palettes there; (2) the loader `0xc054280` itself; (3) the
+embedded JSON input (worst: lifetime/allocation hazards). Next: map
+the converter's output struct layout (field offsets for palettes).
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented
