@@ -58,6 +58,22 @@ pub const ANCHORS: &[Anchor] = &[
         name: "client themes editor element-id prefix",
         needle: "client-themes-editor-theme-",
     },
+    Anchor {
+        name: "settings phoenix page (phoenix.rs)",
+        needle: "nav\\settings\\user\\phoenix.rs",
+    },
+    Anchor {
+        name: "settings page content type",
+        needle: "settings::user::host::page_view::PageContent",
+    },
+    Anchor {
+        name: "timeline item type",
+        needle: "views::timeline::TimelineItem",
+    },
+    Anchor {
+        name: "virtual list state type",
+        needle: "virtual_list::state::VirtualListState",
+    },
 ];
 
 /// Cap on recorded occurrences per anchor (counts are tiny in practice;
@@ -323,8 +339,11 @@ pub fn image_base(data: &[u8]) -> Option<u64> {
 }
 
 /// Find VA64/RVA32 data pointers to any of `targets` (function RVAs)
-/// inside `.rdata`/`.data` raw ranges. Capped per target by the
-/// occurrence cap in [`find_all`].
+/// inside `.rdata`/`.data` raw ranges. Single pass over those sections
+/// (a per-target `find_all` scan is O(targets × file) and far too slow
+/// once anchors multiply targets). A cheap min/max range check gates
+/// the hash lookup at each offset. Capped per (target, kind) like
+/// [`find_all`].
 pub fn find_pointer_refs(
     data: &[u8],
     sections: &[Section],
@@ -332,25 +351,67 @@ pub fn find_pointer_refs(
     targets: &std::collections::HashSet<u64>,
 ) -> Vec<DataRef> {
     let mut out = Vec::new();
-    for &target in targets {
-        for (kind, needle) in [
-            ("VA64", (image_base + target).to_le_bytes().to_vec()),
-            ("RVA32", (target as u32).to_le_bytes().to_vec()),
-        ] {
-            for off in find_all(data, &needle) {
-                let Some((sec_idx, ref_rva)) = offset_to_rva(sections, off) else {
-                    continue;
-                };
-                let section = &sections[sec_idx].name;
-                if section != ".rdata" && section != ".data" {
-                    continue;
-                }
+    if targets.is_empty() {
+        return out;
+    }
+    let (min_t, max_t) = (
+        targets.iter().min().copied().unwrap_or(0),
+        targets.iter().max().copied().unwrap_or(0),
+    );
+    let rva_set: std::collections::HashSet<u32> = targets.iter().map(|&t| t as u32).collect();
+    let mut counts: HashMap<(u64, &'static str), usize> = HashMap::new();
+    let mut record =
+        |out: &mut Vec<DataRef>, ref_rva: u64, section: &str, kind, target_rva: u64| {
+            let n = counts.entry((target_rva, kind)).or_insert(0);
+            if *n < MAX_OCCURRENCES {
+                *n += 1;
                 out.push(DataRef {
                     ref_rva,
-                    section: section.clone(),
+                    section: section.to_string(),
                     kind,
-                    target_rva: target,
+                    target_rva,
                 });
+            }
+        };
+    for s in sections
+        .iter()
+        .filter(|s| s.name == ".rdata" || s.name == ".data")
+    {
+        let start = s.raw_ptr as usize;
+        let end = start.saturating_add(s.raw_size as usize).min(data.len());
+        if start >= end {
+            continue;
+        }
+        let slice = &data[start..end];
+        for i in 0..slice.len() {
+            if i + 4 <= slice.len() {
+                let v = u32::from_le_bytes([slice[i], slice[i + 1], slice[i + 2], slice[i + 3]]);
+                if (v as u64) >= min_t && (v as u64) <= max_t && rva_set.contains(&v) {
+                    record(
+                        &mut out,
+                        s.virtual_address + i as u64,
+                        &s.name,
+                        "RVA32",
+                        v as u64,
+                    );
+                }
+            }
+            if i + 8 <= slice.len() {
+                let v = u64::from_le_bytes([
+                    slice[i],
+                    slice[i + 1],
+                    slice[i + 2],
+                    slice[i + 3],
+                    slice[i + 4],
+                    slice[i + 5],
+                    slice[i + 6],
+                    slice[i + 7],
+                ]);
+                if let Some(rva) = v.checked_sub(image_base) {
+                    if rva >= min_t && rva <= max_t && targets.contains(&rva) {
+                        record(&mut out, s.virtual_address + i as u64, &s.name, "VA64", rva);
+                    }
+                }
             }
         }
     }
