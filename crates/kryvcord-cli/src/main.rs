@@ -1,12 +1,15 @@
 //! `kryvcord` CLI: doctor / ca / plugins / proxy / launch.
 
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+#[cfg(feature = "mitm-experimental")]
+use std::net::SocketAddr;
+#[cfg(feature = "mitm-experimental")]
 use std::sync::Arc;
 
 use kryvcord_core::{config_dir, Registry};
 use sha2::{Digest, Sha256};
+#[cfg(feature = "mitm-experimental")]
 use tokio::sync::Mutex;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -19,13 +22,14 @@ USAGE:\n\
   kryvcord doctor\n\
       Check Phoenix install, CA status, and build artifacts.\n\
   kryvcord ca\n\
-      Generate/load the per-install local CA and show trust instructions.\n\
+      [mitm-experimental only, OFF by default] Generate/load the per-install local CA.\n\
   kryvcord plugins [list|enable <id>|disable <id>]\n\
       List built-in plugins or toggle them (persisted in config.json).\n\
   kryvcord proxy [--port 18080]\n\
-      Run the MITM proxy only (point Phoenix at it with --proxy-server).\n\
+      [mitm-experimental only, OFF by default] Run the MITM proxy only.\n\
   kryvcord launch [--exe <path>] [--dll <path>] [--port 18080] [--no-proxy] [--no-loader] [-- <discord args>]\n\
-      Launch official Phoenix with the proxy and (on Windows) the loader DLL.\n\
+      Launch official Phoenix. Proxy/--proxy-server injection only in builds\n\
+      made with --features mitm-experimental (off by default, not in v0.1).\n\
 \n\
 Requires a legitimate Phoenix install (Discord Settings → Phoenix, Nitro\n\
 Early Access or free rollout). Kryvcord never patches Discord files.\n"
@@ -105,17 +109,22 @@ fn cmd_doctor() -> Result<(), String> {
     }
 
     println!("\nLocal CA:");
-    let ca_dir = dir.join("ca");
-    let cert = ca_dir.join(kryvcord_proxy::ca::CA_CERT_FILE);
-    let key = ca_dir.join(kryvcord_proxy::ca::CA_KEY_FILE);
-    if cert.exists() && key.exists() {
-        match kryvcord_proxy::ca::Ca::load_or_generate(&ca_dir) {
-            Ok(ca) => println!("  fingerprint: {}", ca.fingerprint()),
-            Err(e) => println!("  error loading CA: {e}"),
+    #[cfg(feature = "mitm-experimental")]
+    {
+        let ca_dir = dir.join("ca");
+        let cert = ca_dir.join(kryvcord_proxy::ca::CA_CERT_FILE);
+        let key = ca_dir.join(kryvcord_proxy::ca::CA_KEY_FILE);
+        if cert.exists() && key.exists() {
+            match kryvcord_proxy::ca::Ca::load_or_generate(&ca_dir) {
+                Ok(ca) => println!("  fingerprint: {}", ca.fingerprint()),
+                Err(e) => println!("  error loading CA: {e}"),
+            }
+        } else {
+            println!("  not created yet — run `kryvcord ca`");
         }
-    } else {
-        println!("  not created yet — run `kryvcord ca`");
     }
+    #[cfg(not(feature = "mitm-experimental"))]
+    println!("  disabled (built without mitm-experimental; no CA generated or trusted)");
 
     println!("\nLoader DLL candidates:");
     for candidate in kryvcord_launcher::default_dll_candidates() {
@@ -141,18 +150,27 @@ fn cmd_doctor() -> Result<(), String> {
 }
 
 fn cmd_ca() -> Result<(), String> {
-    let dir = config_dir();
-    let ca = kryvcord_proxy::ensure_ca(&dir).map_err(|e| e.to_string())?;
-    let cert = ca.dir.join(kryvcord_proxy::ca::CA_CERT_FILE);
-    println!("CA certificate : {}", cert.display());
-    println!("CA private key : {} (keep private!)", ca.dir.join(kryvcord_proxy::ca::CA_KEY_FILE).display());
-    println!("SHA-256 fingerprint: {}", ca.fingerprint());
-    println!("\nTrust this CA for your Windows user account only:");
-    println!("  certutil -addstore -user Root \"{}\"", cert.display());
-    println!("Remove it again with:");
-    println!("  certutil -delstore -user Root \"Kryvcord Local CA\"");
-    println!("\nThe certificate is name-constrained to discord.com, discordapp.com and discord.gg.");
-    Ok(())
+    #[cfg(not(feature = "mitm-experimental"))]
+    {
+        Err("disabled: MITM/CA support requires --features mitm-experimental \
+             (off by default, not in v0.1). No CA was generated."
+            .to_string())
+    }
+    #[cfg(feature = "mitm-experimental")]
+    {
+        let dir = config_dir();
+        let ca = kryvcord_proxy::ensure_ca(&dir).map_err(|e| e.to_string())?;
+        let cert = ca.dir.join(kryvcord_proxy::ca::CA_CERT_FILE);
+        println!("CA certificate : {}", cert.display());
+        println!("CA private key : {} (keep private!)", ca.dir.join(kryvcord_proxy::ca::CA_KEY_FILE).display());
+        println!("SHA-256 fingerprint: {}", ca.fingerprint());
+        println!("\nTrust this CA for your Windows user account only:");
+        println!("  certutil -addstore -user Root \"{}\"", cert.display());
+        println!("Remove it again with:");
+        println!("  certutil -delstore -user Root \"Kryvcord Local CA\"");
+        println!("\nThe certificate is name-constrained to discord.com, discordapp.com and discord.gg.");
+        Ok(())
+    }
 }
 
 fn cmd_plugins(args: &[String]) -> Result<(), String> {
@@ -197,6 +215,7 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
     }
 }
 
+#[cfg(feature = "mitm-experimental")]
 fn parse_port(args: &[String]) -> Result<u16, String> {
     let mut port = 18080u16;
     let mut i = 0;
@@ -213,18 +232,28 @@ fn parse_port(args: &[String]) -> Result<u16, String> {
 }
 
 async fn cmd_proxy(args: &[String]) -> Result<(), String> {
-    let port = parse_port(args)?;
-    let registry = Arc::new(Mutex::new(load_registry()));
-    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    println!("proxy on http://{addr} — point Phoenix at it with --proxy-server=http://{addr}");
-    let dir = config_dir();
-    tokio::select! {
-        result = kryvcord_proxy::run(addr, registry, &dir) => {
-            result.map_err(|e| e.to_string())
-        }
-        _ = tokio::signal::ctrl_c() => {
-            println!("\nshutting down proxy");
-            Ok(())
+    #[cfg(not(feature = "mitm-experimental"))]
+    {
+        let _ = args;
+        Err("disabled: MITM proxy requires --features mitm-experimental \
+             (off by default, not in v0.1). Nothing was started."
+            .to_string())
+    }
+    #[cfg(feature = "mitm-experimental")]
+    {
+        let port = parse_port(args)?;
+        let registry = Arc::new(Mutex::new(load_registry()));
+        let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+        println!("proxy on http://{addr} — point Phoenix at it with --proxy-server=http://{addr}");
+        let dir = config_dir();
+        tokio::select! {
+            result = kryvcord_proxy::run(addr, registry, &dir) => {
+                result.map_err(|e| e.to_string())
+            }
+            _ = tokio::signal::ctrl_c() => {
+                println!("\nshutting down proxy");
+                Ok(())
+            }
         }
     }
 }
@@ -239,6 +268,7 @@ fn has_flag(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
 
+#[allow(unused_mut)] // final_args/proxy_handle only mutate under mitm-experimental
 async fn cmd_launch(args: &[String]) -> Result<(), String> {
     let (flag_args, discord_args): (&[String], &[String]) =
         match args.iter().position(|a| a == "--") {
@@ -260,10 +290,12 @@ async fn cmd_launch(args: &[String]) -> Result<(), String> {
 
     let no_proxy = has_flag(flag_args, "--no-proxy");
     let no_loader = has_flag(flag_args, "--no-loader");
-    let port = parse_port(flag_args)?;
 
     let mut final_args: Vec<String> = discord_args.to_vec();
-    let mut proxy_handle = None;
+    let mut proxy_handle: Option<tokio::task::JoinHandle<()>> = None;
+    #[cfg(feature = "mitm-experimental")]
+    let port = parse_port(flag_args)?;
+    #[cfg(feature = "mitm-experimental")]
     if !no_proxy {
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
         let registry = Arc::new(Mutex::new(load_registry()));
@@ -276,6 +308,10 @@ async fn cmd_launch(args: &[String]) -> Result<(), String> {
         }
         // The proxy needs a moment to bind before Phoenix connects.
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    #[cfg(not(feature = "mitm-experimental"))]
+    if !no_proxy {
+        eprintln!("[kryvcord] MITM proxy disabled in this build (no --features mitm-experimental); launching without proxy");
     }
 
     let dll: Option<PathBuf> = if no_loader {
@@ -290,7 +326,7 @@ async fn cmd_launch(args: &[String]) -> Result<(), String> {
     };
     if !no_loader && dll.is_none() {
         eprintln!(
-            "[kryvcord] warning: kryvcord.dll not found — launching without the in-process loader (network layer only)"
+            "[kryvcord] warning: kryvcord.dll not found — launching without the in-process loader"
         );
     }
 

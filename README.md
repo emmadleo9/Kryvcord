@@ -9,9 +9,20 @@ official native Rust client (GPUI-based, replacing the old Electron app).
 
 It is the Phoenix equivalent of what **Vencord** is for the Electron client,
 but the technique is completely different: Phoenix has no JavaScript, no
-Chromium, and no webpack bundle to patch. Kryvcord works in two layers:
+Chromium, and no webpack bundle to patch. > **⚠️ MITM proxy is DISABLED by default and is NOT part of v0.1.**
+> It now sits behind the off-by-default `mitm-experimental` Cargo feature
+> (`cargo build --features mitm-experimental`). A default build generates
+> no CA, installs/trusts no certificate, terminates no TLS, and never
+> injects `--proxy-server` into a launch. Enabling it terminates TLS for
+> Discord domains with a local CA installed in the Windows user Root
+> store and sends decrypted traffic (including credential-bearing
+> headers/frames — stripping those for the plugin API is an open blocker)
+> through every plugin. Do not enable it for v0.1. See the
+> `kryvcord-proxy` crate docs for the full risk list.
+>
+> Kryvcord works in two layers:
 
-1. **Network layer (primary, update-proof)** — a local MITM proxy
+1. **Network layer (EXPERIMENTAL, disabled by default — `mitm-experimental`)** — a local MITM proxy
    (`kryvcord-proxy`) that the Phoenix client is pointed at with
    `--proxy-server`. Plugins observe/rewrite REST and Gateway traffic.
    This survives Discord client updates because it only depends on Discord's
@@ -30,7 +41,8 @@ Chromium, and no webpack bundle to patch. Kryvcord works in two layers:
   (`kryvcord-api`, `kryvcord-core`)
 - 5 built-in plugins: **No Telemetry**, **Clear URLs**, **Silent Typing**,
   **Word Count**, **Text Replace** (`kryvcord-plugins`)
-- MITM proxy transport: REST interception with a per-install CA constrained
+- MITM proxy transport (**disabled by default**, `--features mitm-experimental` only):
+  REST interception with a per-install CA constrained
   (X.509 name constraints) to Discord domains, Gateway `zlib-stream`
   decode → plugin chain → re-encode (`kryvcord-proxy`)
 - Windows launcher (suspended process + `LoadLibraryW` APC, files on disk
@@ -83,8 +95,9 @@ Artifacts in `target\release\`:
 ### Run
 
 ```powershell
-# 1. Generate and trust the local CA (one-time, no admin needed)
-kryvcord ca
+# 1. (v0.1 default build: NO CA step — MITM is disabled. Only if you built
+#    with --features mitm-experimental for local experimentation:)
+# kryvcord ca
 # → run the printed `certutil -addstore -user Root ...` command
 
 # 2. Enable some plugins (optional)
@@ -102,7 +115,7 @@ kryvcord launch --exe "C:\path\to\Discord.exe" --dll "C:\path\to\kryvcord.dll"
 ```
 kryvcord doctor                 # find Phoenix install, CA status, build paths
 kryvcord plugins                # list built-in plugins and enabled state
-kryvcord proxy --port 18080     # proxy only (point Phoenix at it manually)
+kryvcord proxy --port 18080     # proxy only, mitm-experimental builds only (disabled by default)
 ```
 
 ## Repository Layout

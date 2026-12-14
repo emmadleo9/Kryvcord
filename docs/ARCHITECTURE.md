@@ -1,5 +1,15 @@
 # Kryvcord architecture
 
+> **⚠️ Layer 1 (MITM proxy) is DISABLED by default and NOT in v0.1.**
+> It is behind the off-by-default `mitm-experimental` feature. Default
+> builds generate no CA, trust no certificate, and inject no
+> `--proxy-server`. Risks of enabling it (local CA key in the Windows
+> user Root store can impersonate Discord domains; decrypted traffic —
+> including credential-bearing headers/gateway frames not yet stripped
+> for the plugin API — flows through every plugin) are documented in
+> `crates/kryvcord-proxy/src/lib.rs`. Credential stripping is a blocker
+> before this feature may be enabled again.
+
 ## Why Vencord's approach cannot work on Phoenix
 
 | | Electron Discord (Vencord) | Discord Phoenix (Kryvcord) |
@@ -44,7 +54,7 @@ patterns).
                     └──────────────────────────────┘
 ```
 
-### Layer 1 — network (implemented in v0.1)
+### Layer 1 — network (experimental, disabled by default; not in v0.1)
 
 - Phoenix is launched with `--proxy-server=127.0.0.1:<port>` (the flag Phoenix
   honours; it also honours the OS certificate store, which is how the local CA
