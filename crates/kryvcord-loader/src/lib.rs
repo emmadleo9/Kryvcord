@@ -8,6 +8,7 @@
 //! failure degrades to "log and do nothing" so Phoenix starts normally.
 
 pub mod hooks;
+pub mod registry_spike;
 
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
