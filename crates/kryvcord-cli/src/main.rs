@@ -167,6 +167,18 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
             );
         }
     }
+    if !report.function_refs.is_empty() {
+        println!(
+            "\ndata refs to xref/caller functions ({} total):",
+            report.function_refs.len()
+        );
+        for r in &report.function_refs {
+            println!(
+                "  func {:#x} referenced by {} {:#x} ({})",
+                r.target_rva, r.section, r.ref_rva, r.kind
+            );
+        }
+    }
     println!("\nnote: anchors + xrefs locate theme code regions; an actual GPUI hook still needs disassembly of the surrounding functions (not done by this probe).");
     Ok(())
 }

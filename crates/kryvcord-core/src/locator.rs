@@ -284,6 +284,80 @@ pub fn find_direct_calls(
     out
 }
 
+/// One data pointer referencing a function: `(ref_rva, section, kind)`
+/// where kind is `"VA64"` (absolute pointer `image_base + target_rva`)
+/// or `"RVA32"` (bare RVA). Data refs are candidates (fn-pointer tables,
+/// Once descriptors, profiler tables…); `.pdata` itself is excluded.
+#[derive(Debug, Clone)]
+pub struct DataRef {
+    pub ref_rva: u64,
+    pub section: String,
+    pub kind: &'static str,
+    pub target_rva: u64,
+}
+
+/// PE image base from the optional header (PE32+ / PE32).
+pub fn image_base(data: &[u8]) -> Option<u64> {
+    if data.len() < 0x40 || &data[0..2] != b"MZ" {
+        return None;
+    }
+    let pe_off = u32::from_le_bytes([data[0x3c], data[0x3d], data[0x3e], data[0x3f]]) as usize;
+    if data.get(pe_off..pe_off + 4)? != b"PE\0\0" {
+        return None;
+    }
+    let opt = pe_off + 24;
+    let magic = u16::from_le_bytes([*data.get(opt)?, *data.get(opt + 1)?]);
+    match magic {
+        0x20b => {
+            // PE32+: ImageBase u64 at opt+24
+            let b = data.get(opt + 24..opt + 32)?;
+            Some(u64::from_le_bytes(b.try_into().ok()?))
+        }
+        0x10b => {
+            // PE32: ImageBase u32 at opt+28
+            let b = data.get(opt + 28..opt + 32)?;
+            Some(u32::from_le_bytes(b.try_into().ok()?) as u64)
+        }
+        _ => None,
+    }
+}
+
+/// Find VA64/RVA32 data pointers to any of `targets` (function RVAs)
+/// inside `.rdata`/`.data` raw ranges. Capped per target by the
+/// occurrence cap in [`find_all`].
+pub fn find_pointer_refs(
+    data: &[u8],
+    sections: &[Section],
+    image_base: u64,
+    targets: &std::collections::HashSet<u64>,
+) -> Vec<DataRef> {
+    let mut out = Vec::new();
+    for &target in targets {
+        for (kind, needle) in [
+            ("VA64", (image_base + target).to_le_bytes().to_vec()),
+            ("RVA32", (target as u32).to_le_bytes().to_vec()),
+        ] {
+            for off in find_all(data, &needle) {
+                let Some((sec_idx, ref_rva)) = offset_to_rva(sections, off) else {
+                    continue;
+                };
+                let section = &sections[sec_idx].name;
+                if section != ".rdata" && section != ".data" {
+                    continue;
+                }
+                out.push(DataRef {
+                    ref_rva,
+                    section: section.clone(),
+                    kind,
+                    target_rva: target,
+                });
+            }
+        }
+    }
+    out.sort_by_key(|r| (r.target_rva, r.ref_rva));
+    out
+}
+
 /// One LEA code xref to an anchor.
 #[derive(Debug, Clone)]
 pub struct Xref {
@@ -305,6 +379,10 @@ pub struct ProbeReport {
     pub xrefs: Vec<Xref>,
     /// Total `.pdata` runtime functions seen (0 if unavailable).
     pub function_count: usize,
+    /// Data-pointer refs (`.rdata`/`.data`) to xref functions and to
+    /// functions containing their direct callers (fn-pointer tables,
+    /// Once descriptors). Sorted by target then ref RVA.
+    pub function_refs: Vec<DataRef>,
 }
 
 /// Run the anchor + xref probe over a full PE image held in memory.
@@ -386,11 +464,32 @@ pub fn probe(data: &[u8]) -> Result<ProbeReport, String> {
         }
     }
     xrefs.sort_by_key(|x| x.code_rva);
+
+    // Data refs to xref functions and to caller-containing functions.
+    let mut function_refs = Vec::new();
+    if let Some(base) = image_base(data) {
+        let mut begins: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for xref in &xrefs {
+            if let Some((begin, _)) = xref.function {
+                begins.insert(begin);
+            }
+            for caller in &xref.callers {
+                if let Some(f) = function_at(&funcs, *caller) {
+                    begins.insert(f.begin);
+                }
+            }
+        }
+        if !begins.is_empty() {
+            function_refs = find_pointer_refs(data, &sections, base, &begins);
+        }
+    }
+
     Ok(ProbeReport {
         sections,
         anchors,
         xrefs,
         function_count,
+        function_refs,
     })
 }
 
@@ -439,6 +538,54 @@ mod tests {
             vec![(0x1000, 0x2000)]
         );
         assert!(find_direct_calls(&text, 0x1000, &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn pointer_refs_and_image_base() {
+        // Synthetic PE32+ header: MZ, e_lfanew=0x80, PE sig, magic, base.
+        let mut data = vec![0u8; 0x2000];
+        data[0..2].copy_from_slice(b"MZ");
+        data[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        data[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let opt = 0x80 + 24;
+        data[opt..opt + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+        data[opt + 24..opt + 32].copy_from_slice(&0x140_000_000u64.to_le_bytes());
+        assert_eq!(image_base(&data), Some(0x140_000_000));
+        assert_eq!(image_base(&[0u8; 16]), None);
+
+        // .rdata raw 0x400..0x1400 -> RVA 0x10000..
+        let sections = vec![Section {
+            name: ".rdata".to_string(),
+            virtual_address: 0x10000,
+            virtual_size: 0x1000,
+            raw_ptr: 0x400,
+            raw_size: 0x1000,
+        }];
+        let target: u64 = 0x12000;
+        data[0x400..0x408].copy_from_slice(&(0x140_000_000u64 + target).to_le_bytes());
+        data[0x408..0x40c].copy_from_slice(&(target as u32).to_le_bytes());
+        // A decoy VA64 in .text must be ignored (wrong section).
+        let sections2 = {
+            let mut s = sections.clone();
+            s.push(Section {
+                name: ".text".to_string(),
+                virtual_address: 0x1000,
+                virtual_size: 0x1000,
+                raw_ptr: 0x1800,
+                raw_size: 0x100,
+            });
+            s
+        };
+        data[0x1800..0x1808].copy_from_slice(&(0x140_000_000u64 + target).to_le_bytes());
+        let targets: HashSet<u64> = [target].into_iter().collect();
+        let refs = find_pointer_refs(&data, &sections2, 0x140_000_000, &targets);
+        assert_eq!(refs.len(), 2, "refs: {refs:?}");
+        assert!(refs
+            .iter()
+            .any(|r| r.kind == "VA64" && r.ref_rva == 0x10000 && r.section == ".rdata"));
+        assert!(refs
+            .iter()
+            .any(|r| r.kind == "RVA32" && r.ref_rva == 0x10008));
     }
 
     #[test]
