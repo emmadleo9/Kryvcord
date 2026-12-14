@@ -44,7 +44,10 @@ pub enum HooksStatus {
     /// No locator set exists for this build yet (the v0.1 state).
     Unsupported { build: String, reason: &'static str },
     /// Locators matched; `feature` names what got hooked (future builds).
-    Active { build: String, feature: &'static str },
+    Active {
+        build: String,
+        feature: &'static str,
+    },
 }
 
 const PINNED_REASON: &str = "known pinned Phoenix build (matched by exe name+size; verify SHA-256 with `kryvcord doctor`) but no structural locators built for it yet; Kryvcord runs in network-only/no-UI mode (UI hooks are a no-op)";
@@ -81,11 +84,17 @@ mod tests {
             exe_name: "Discord.exe".to_string(),
             exe_size: 502_441_400,
         };
-        assert_eq!(pinned.pinned().map(|b| b.version), Some("phoenix-2.0.101321"));
+        assert_eq!(
+            pinned.pinned().map(|b| b.version),
+            Some("phoenix-2.0.101321")
+        );
         match status_for(&pinned) {
             HooksStatus::Unsupported { reason, .. } => {
                 assert!(reason.contains("pinned"), "reason: {reason}");
-                assert!(reason.contains("no structural locators"), "reason: {reason}");
+                assert!(
+                    reason.contains("no structural locators"),
+                    "reason: {reason}"
+                );
             }
             other => panic!("expected Unsupported (fail-soft), got {other:?}"),
         }

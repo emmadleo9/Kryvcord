@@ -241,6 +241,30 @@ behind the same fingerprint gate. Selected-theme state comes from TLS
 all consumers share. No patching ships until the read-only spike
 matches the JSON byte-for-byte.
 
+Read-only spike step 7 (implemented, not yet live-run by the author):
+`crates/kryvcord-loader/src/registry_spike.rs` runs in the loader worker
+thread after the hooks-status log. Gates, all fail-soft: pinned
+fingerprint (exe name+size via `BuildInfo::pinned`) → mapped layout →
+host PE headers (`SizeOfImage`) → `get()` prologue prefix match
+(`53 48 83 EC 20 89 CB 8B 05`) → per-entry pointer must equal the
+expected static address → header-string pointers must be in-image with
+sane len/cap (both Rust `Vec` orderings tried) before any read. It then
+calls Phoenix's own `get(0..4)` (no code patching, no memory writes),
+parses each entry (4 header strings, 752 inline colors, tail u32,
+mode-flag byte), and logs one line per entry: strings, flag, nonzero
+color count, first 6 colors as `%08x`, and an FNV-style checksum.
+Expected first colors from the embedded JSON (entry 0 "Dark"):
+`activity-timebar-progress-background=#5865f2ff`,
+`android-navigation-bar-background=#0c0c0eff`, … — runtime `%08x`
+values will also reveal the packed channel order. Disable with
+`KRYVCORD_DISABLE_REGISTRY_SPIKE=1`. Live-run steps (Windows, repo
+root): `cargo build --release -p kryvcord-loader`, quit Discord fully,
+`.\target\debug\kryvcord.exe launch` (auto-finds
+`target\release\kryvcord.dll`), then inspect
+`%LOCALAPPDATA%\kryvcord\loader.log` for `registry-spike:` lines.
+Not live-run during development because Discord was already running
+(single-instance: a second launch never reaches the injected process).
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented

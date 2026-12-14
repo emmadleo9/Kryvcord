@@ -221,8 +221,12 @@ mod runtime {
             let raw = copy_bytes(entry_ptr, layout.entry_stride as usize);
             match parse_entry(&raw, &layout, &resolve) {
                 Some(parsed) => {
-                    let first: Vec<String> =
-                        parsed.colors.iter().take(6).map(|c| format!("{c:08x}")).collect();
+                    let first: Vec<String> = parsed
+                        .colors
+                        .iter()
+                        .take(6)
+                        .map(|c| format!("{c:08x}"))
+                        .collect();
                     let nonzero = parsed.colors.iter().filter(|&&c| c != 0).count();
                     log(&format!(
                         "registry-spike: entry {idx} strings={:?} mode_flag={} \
@@ -311,8 +315,8 @@ mod tests {
     #[test]
     fn parse_entry_layout() {
         let e = synthetic_entry();
-        let parsed = parse_entry(&e, &PINNED_THEME_LAYOUT, &fake_resolve)
-            .expect("synthetic entry parses");
+        let parsed =
+            parse_entry(&e, &PINNED_THEME_LAYOUT, &fake_resolve).expect("synthetic entry parses");
         assert_eq!(parsed.strings[0].as_deref(), Some("Dark"));
         assert_eq!(parsed.strings[1].as_deref(), Some(""));
         assert_eq!(parsed.strings[2].as_deref(), Some("dark"));

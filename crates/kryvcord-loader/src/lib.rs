@@ -64,6 +64,7 @@ fn init_inner() {
             log_line(&format!("hooks active for build {build}: {feature}"));
         }
     }
+    registry_spike::run_spike(&log_line);
     let reg = registry().lock().unwrap_or_else(|p| p.into_inner());
     let enabled: Vec<String> = reg
         .manifests()
