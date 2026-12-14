@@ -29,6 +29,10 @@ USAGE:\n\
       List/show/select local themes (JSON files in <config dir>/themes).\n\
       v0.1 stores the selection locally only: applying a theme to the\n\
       Phoenix UI is blocked pending a per-build GPUI locator.\n\
+  kryvcord probe [--exe <path>]\n\
+      Read-only locator spike: scan a Phoenix binary for structural\n\
+      theme anchors (.rdata strings) and rip-relative LEA code xrefs.\n\
+      External analysis only; never runs inside Phoenix.\n\
   kryvcord proxy [--port 18080]\n\
       [mitm-experimental only, OFF by default] Run the MITM proxy only.\n\
   kryvcord launch [--exe <path>] [--dll <path>] [--port 18080] [--no-proxy] [--no-loader] [-- <discord args>]\n\
@@ -77,6 +81,68 @@ fn sha256_hex_of_file(path: &Path) -> Option<String> {
             .collect::<Vec<_>>()
             .join(":"),
     )
+}
+
+fn sha256_hex_of_bytes(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn cmd_probe(args: &[String]) -> Result<(), String> {
+    use kryvcord_core::locator;
+
+    let exe = match flag_value(args, "--exe") {
+        Some(path) => PathBuf::from(path),
+        None => kryvcord_launcher::default_discord_candidates()
+            .into_iter()
+            .find(|p| p.exists())
+            .ok_or("no Phoenix binary found (pass --exe <path>)")?,
+    };
+    println!("probe: scanning {} (read-only, external)...", exe.display());
+    let data = std::fs::read(&exe).map_err(|e| format!("reading {}: {e}", exe.display()))?;
+    let hash = sha256_hex_of_bytes(&data);
+    println!("size: {} bytes", data.len());
+    println!("sha256: {hash}");
+    let exe_name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let report = locator::probe(&data).map_err(|e| format!("probe failed (not a PE image?): {e}"))?;
+    match kryvcord_core::builds::known_by_sha256(&hash)
+        .or_else(|| kryvcord_core::builds::known_by_exe(&exe_name, data.len() as u64))
+    {
+        Some(build) => println!("known build: {} (pinned fingerprint)", build.version),
+        None => println!("known build: no (anchors below are best-effort for unknown builds)"),
+    }
+
+    println!("\nsections:");
+    for s in &report.sections {
+        println!(
+            "  {:<10} RVA {:#010x} raw {:#x}+{:#x}",
+            s.name, s.virtual_address, s.raw_ptr, s.raw_size
+        );
+    }
+
+    println!("\nanchors:");
+    for anchor in &report.anchors {
+        println!("  {}: {} occurrence(s)", anchor.name, anchor.hits.len());
+        for (off, rva, run_rva) in anchor.hits.iter().take(6) {
+            println!("    off {off:#x} RVA {rva:#x} (string run-start RVA {run_rva:#x})");
+        }
+    }
+
+    println!("\nLEA code xrefs to anchors ({} total):", report.xrefs.len());
+    for (code_rva, target_rva, name) in &report.xrefs {
+        println!("  code RVA {code_rva:#x} -> anchor RVA {target_rva:#x} [{name}]");
+    }
+    println!("\nnote: anchors + xrefs locate theme code regions; an actual GPUI hook still needs disassembly of the surrounding functions (not done by this probe).");
+    Ok(())
 }
 
 fn cmd_doctor() -> Result<(), String> {
@@ -441,6 +507,7 @@ async fn run() -> Result<(), String> {
         Some("ca") => cmd_ca(),
         Some("plugins") => cmd_plugins(&args[1..]),
         Some("themes") => cmd_themes(&args[1..]),
+        Some("probe") => cmd_probe(&args[1..]),
         Some("proxy") => cmd_proxy(&args[1..]).await,
         Some("launch") => cmd_launch(&args[1..]).await,
         Some(other) => {

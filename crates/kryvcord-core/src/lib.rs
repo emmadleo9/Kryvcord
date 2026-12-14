@@ -11,6 +11,7 @@
 //! as a [`Permission`] in its manifest.
 
 pub mod builds;
+pub mod locator;
 pub mod theme;
 
 use std::collections::HashMap;

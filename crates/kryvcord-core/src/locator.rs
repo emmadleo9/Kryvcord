@@ -89,9 +89,8 @@ pub fn parse_pe_sections(data: &[u8]) -> Result<Vec<Section>, String> {
         return Err("missing MZ header".to_string());
     }
     let u16_at = |off: usize| u16::from_le_bytes([data[off], data[off + 1]]);
-    let u32_at = |off: usize| {
-        u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
-    };
+    let u32_at =
+        |off: usize| u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
     let pe_off = u32_at(0x3c) as usize;
     need(pe_off, 24)?;
     if &data[pe_off..pe_off + 4] != b"PE\0\0" {
@@ -243,7 +242,7 @@ pub fn probe(data: &[u8]) -> Result<ProbeReport, String> {
                 find_lea_xrefs(&data[start..end], text.virtual_address, &targets)
             {
                 if let Some(name) = target_names.get(&target_rva) {
-                    xrefs.push((code_rva, target_rva, name));
+                    xrefs.push((code_rva, target_rva, *name));
                 }
             }
         }
@@ -265,7 +264,7 @@ mod tests {
     fn find_all_and_run_start() {
         let data = b"\0\0external/path\\app_theme.rs\0storage::app_theme::X\0";
         let hits = find_all(data, b"app_theme.rs");
-        assert_eq!(hits, vec![20]);
+        assert_eq!(hits, vec![16]);
         assert_eq!(run_start(data, hits[0] as usize), 2);
         assert!(find_all(data, b"absent").is_empty());
         assert!(find_all(data, b"").is_empty());
@@ -280,7 +279,10 @@ mod tests {
         text[2] = 0x0d; // mod=00 reg=1 rm=101
         text[3..7].copy_from_slice(&0x10i32.to_le_bytes());
         let targets: HashSet<u64> = [0x1017].into_iter().collect();
-        assert_eq!(find_lea_xrefs(&text, 0x1000, &targets), vec![(0x1000, 0x1017)]);
+        assert_eq!(
+            find_lea_xrefs(&text, 0x1000, &targets),
+            vec![(0x1000, 0x1017)]
+        );
         // Wrong mod bits (mod=01) must not match.
         text[2] = 0x4d;
         assert!(find_lea_xrefs(&text, 0x1000, &targets).is_empty());
