@@ -9,12 +9,15 @@
 
 pub mod hooks;
 pub mod registry_spike;
+pub mod settings_page;
 pub mod settings_spike;
 
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
+use kryvcord_core::shared_registry::shared_registry;
 use kryvcord_core::{config_dir, Registry};
+use kryvcord_plugins::register_builtins;
 
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
 static LOG_LOCK: Mutex<()> = Mutex::new(());
@@ -39,17 +42,23 @@ fn log_line(message: &str) {
     }
 }
 
-fn build_registry() -> Registry {
-    let dir = config_dir();
-    let mut registry = Registry::load(&dir.join("config.json"));
-    kryvcord_plugins::register_builtins(&mut registry);
-    registry
+/// Process-lifetime registry for the in-process layer. Uses the shared
+/// registry that watches config.json for changes from the proxy/CLI.
+pub fn registry() -> &'static Mutex<Registry> {
+    REGISTRY.get_or_init(|| {
+        // Local registry (plugins are not Clone, so this cannot be a clone
+        // of the shared one): load persisted config and register built-ins.
+        // Config changes from other processes arrive via the sync thread.
+        let mut reg = Registry::load(&config_dir().join("config.json"));
+        register_builtins(&mut reg);
+        Mutex::new(reg)
+    })
 }
 
-/// Process-lifetime registry for the in-process layer. Currently only
-/// used for status/startup logging; UI plugins arrive with M3 locators.
-pub fn registry() -> &'static Mutex<Registry> {
-    REGISTRY.get_or_init(|| Mutex::new(build_registry()))
+/// Subscribe to config changes from other processes (proxy/CLI).
+/// Call this from the loader worker thread to keep in sync.
+pub fn subscribe_config_changes() -> tokio::sync::broadcast::Receiver<()> {
+    shared_registry().subscribe()
 }
 
 fn init_inner() {
@@ -61,12 +70,35 @@ fn init_inner() {
         hooks::HooksStatus::Unsupported { build, reason } => {
             log_line(&format!("hooks unsupported for build {build}: {reason}"));
         }
-        hooks::HooksStatus::Active { build, feature } => {
-            log_line(&format!("hooks active for build {build}: {feature}"));
+        hooks::HooksStatus::Active { build, features } => {
+            log_line(&format!(
+                "hooks active for build {build}: {}",
+                features.join(", ")
+            ));
         }
     }
     registry_spike::run_spike(&log_line);
     settings_spike::run_spike(&log_line);
+    settings_page::run_settings_page_injection(&log_line);
+
+    // Subscribe to config changes from proxy/CLI
+    let mut rx = subscribe_config_changes();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            while rx.recv().await.is_ok() {
+                // Reload local registry from shared
+                let shared = shared_registry();
+                if let Ok(shared_reg) = shared.registry().lock() {
+                    if let Ok(mut local) = registry().lock() {
+                        *local.config_mut() = shared_reg.config().clone();
+                    }
+                    log_line("registry: synced from shared config");
+                }
+            }
+        });
+    });
+
     let reg = registry().lock().unwrap_or_else(|p| p.into_inner());
     let enabled: Vec<String> = reg
         .manifests()

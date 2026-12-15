@@ -12,6 +12,7 @@
 
 pub mod builds;
 pub mod locator;
+pub mod shared_registry;
 pub mod theme;
 
 use std::collections::HashMap;

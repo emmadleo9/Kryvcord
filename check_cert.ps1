@@ -1,0 +1,1 @@
+Get-ChildItem Cert:\CurrentUser\Root | Where-Object { $_.Subject -like '*Kryvcord*' }

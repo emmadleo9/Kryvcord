@@ -7,3 +7,5 @@ edition.workspace = true
 kryvcord-api = { path = "../kryvcord-api" }
 serde.workspace = true
 serde_json.workspace = true
+notify = { version = "6", features = ["mio"] }
+tokio = { version = "1", features = ["sync", "time", "macros", "fs"] }
