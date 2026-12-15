@@ -364,6 +364,30 @@ analysis over the cluster), then hook that instantiation for
 feeds it. Message filtering stays blocked on that trace; no code
 changes in this step.
 
+Live verification step 12 (both spikes run end-to-end by the author,
+2026-12-15, pinned build, DLL via `kryvcord launch`):
+- **Read-only:** all gates passed; entry snapshots match the embedded
+  JSON exactly — entry 0 first colors
+  `[5865f2ff,0c0c0eff,0c0c0e80,000000ff,4591ecff,70717aff]`, checksum
+  `0xf1f7f220f819d2c` (identical to offline computation);
+  `calibrated order=file perm=[0,1,2,3] tokens=752`. New layout facts:
+  header strings are **empty** in built-ins (id/mode must come from the
+  embedded JSON, whose theme order matches entry order);
+  `mode_flag` byte equals the entry index (0=Dark,1=Light,2=Midnight,
+  3=Darker); tail u32 `0x3F800000` = 1.0f32. Mutation code was fixed
+  accordingly (JSON ids/modes instead of parsed header strings).
+- **Mutation:** with `KRYVCORD_THEME_MUTATION=1` and a 3-token custom
+  theme selected, log shows `entry 0/2/3 mutated: 3 colors from theme
+  "spiketest"` and `entry 1 mode Some("light") != theme mode dark;
+  skipped` — dark entries recolored, light entry untouched, exactly as
+  designed. Afterwards the test instance was quit, the theme cleared
+  and removed, and a plain (no-loader) Discord relaunched.
+Theme application to the Phoenix UI is therefore **working end-to-end
+for the pinned build** behind the env opt-in; making it default-on via
+config (dropping the env gate) is the natural next step once the user
+confirms the visual result. Caveat: verification is via loader-log
+evidence + in-process values, not a screenshot comparison.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented

@@ -439,8 +439,9 @@ mod runtime {
         // Self-verifying: only an exact leading-colors match calibrates.
         let calibration = calibrate_from_embedded(base, &layout, &entries, log);
         match &calibration {
-            Some((order_name, perm, count)) => log(&format!(
-                "registry-spike: calibrated order={order_name} perm={perm:?} tokens={count}"
+            Some(c) => log(&format!(
+                "registry-spike: calibrated order={} perm={:?} tokens={}",
+                c.order_name, c.perm, c.tokens
             )),
             None => log("registry-spike: calibration failed; mutation unavailable"),
         }
@@ -458,16 +459,27 @@ mod runtime {
         }
     }
 
+    /// Result of matching entry 0 against the embedded mana JSON,
+    /// plus the JSON themes' ids/modes by entry index (live-verified:
+    /// entry header strings are empty, so id/mode come from the JSON,
+    /// whose theme order matches entry order).
+    struct Calibration {
+        order_name: String,
+        perm: [usize; 4],
+        tokens: usize,
+        theme_ids: Vec<String>,
+        theme_modes: Vec<Option<String>>,
+    }
+
     /// Match entry 0's runtime colors against the embedded JSON under
     /// both candidate token orders (file order via raw-text scan,
-    /// alphabetical via the same keys sorted). Returns
-    /// `(order_name, perm, token_count)` on an exact leading match.
+    /// alphabetical via the same keys sorted).
     fn calibrate_from_embedded(
         base: u64,
         layout: &ThemeRegistryLayout,
         entries: &[Option<ParsedEntry>],
         log: &dyn Fn(&str),
-    ) -> Option<(String, [usize; 4], usize)> {
+    ) -> Option<Calibration> {
         let entry0 = entries.first().and_then(|e| e.as_ref())?;
         let json = copy_bytes(
             base + layout.embedded_json_rva,
@@ -476,6 +488,14 @@ mod runtime {
         let text = std::str::from_utf8(&json).ok()?;
         let doc: serde_json::Value = serde_json::from_slice(&json).ok()?;
         let themes = doc.get("themes")?.as_array()?;
+        let theme_ids: Vec<String> = themes
+            .iter()
+            .filter_map(|t| t.get("id").and_then(|v| v.as_str()).map(str::to_string))
+            .collect();
+        let theme_modes: Vec<Option<String>> = themes
+            .iter()
+            .map(|t| t.get("mode").and_then(|v| v.as_str()).map(str::to_string))
+            .collect();
         // Entry 0's theme: match by parsed id slot (strings[2]) when
         // available, else assume themes[0].
         let entry_id = entry0.strings[2].as_deref();
@@ -507,7 +527,13 @@ mod runtime {
         alpha_order.sort();
         for (order_name, order) in [("file", &file_order), ("alpha", &alpha_order)] {
             if let Some(perm) = calibrate_perm(&entry0.colors, order, &value_of) {
-                return Some((order_name.to_string(), perm, pairs.len()));
+                return Some(Calibration {
+                    order_name: order_name.to_string(),
+                    perm,
+                    tokens: pairs.len(),
+                    theme_ids,
+                    theme_modes,
+                });
             }
         }
         None
@@ -521,13 +547,15 @@ mod runtime {
         layout: &ThemeRegistryLayout,
         entries: &[Option<ParsedEntry>],
         ptrs: &[u64],
-        calibration: &Option<(String, [usize; 4], usize)>,
+        calibration: &Option<Calibration>,
         log: &dyn Fn(&str),
     ) -> bool {
-        let Some((order_name, perm, _)) = calibration else {
+        let Some(calib) = calibration else {
             log("registry-spike: mutation requested but calibration unavailable; refusing");
             return false;
         };
+        let order_name = calib.order_name.as_str();
+        let perm = calib.perm;
         let dir = kryvcord_core::config_dir();
         let cfg = kryvcord_core::Config::load(&dir.join("config.json"));
         let Some(selected) = cfg.theme.as_deref() else {
@@ -535,12 +563,9 @@ mod runtime {
             return false;
         };
         // Selecting a built-in mana theme needs no mutation: Phoenix
-        // already applies it. (Entry ids come from the live snapshot.)
-        if entries
-            .iter()
-            .filter_map(|e| e.as_ref())
-            .any(|e| e.strings[2].as_deref() == Some(selected))
-        {
+        // already applies it. (Ids come from the embedded JSON themes,
+        // whose order matches entry order; live header strings are empty.)
+        if calib.theme_ids.iter().any(|id| id == selected) {
             log(&format!(
                 "registry-spike: selected theme {selected:?} is a built-in; nothing to mutate"
             ));
@@ -587,14 +612,14 @@ mod runtime {
         let override_of = |name: &str| overrides.get(name).copied();
         let mut any = false;
         for (idx, entry) in entries.iter().enumerate() {
-            let Some(parsed) = entry else { continue };
-            // Only recolor entries whose live mode matches the theme's
-            // (mode slot strings[3]); no mode on theme => all entries.
+            let Some(_parsed) = entry else { continue };
+            // Only recolor entries whose JSON mode matches the theme's
+            // mode; no mode on theme => all entries.
             if let Some(mode) = theme.mode.as_deref() {
-                if parsed.strings[3].as_deref() != Some(mode) {
+                let entry_mode = calib.theme_modes.get(idx).and_then(|m| m.as_deref());
+                if entry_mode != Some(mode) {
                     log(&format!(
-                        "registry-spike: entry {idx} mode {:?} != theme mode {mode}; skipped",
-                        parsed.strings[3]
+                        "registry-spike: entry {idx} mode {entry_mode:?} != theme mode {mode}; skipped"
                     ));
                     continue;
                 }
@@ -608,7 +633,7 @@ mod runtime {
                 continue;
             }
             let mut raw = copy_bytes(ptrs[idx], layout.entry_stride as usize);
-            let applied = apply_theme(&mut raw, layout, &order, *perm, &override_of);
+            let applied = apply_theme(&mut raw, layout, &order, perm, &override_of);
             if applied == 0 {
                 log(&format!(
                     "registry-spike: entry {idx}: no override tokens matched; skipped"
