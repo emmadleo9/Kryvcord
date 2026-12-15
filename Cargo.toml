@@ -8,6 +8,7 @@ members = [
     "crates/kryvcord-loader",
     "crates/kryvcord-launcher",
     "crates/kryvcord-cli",
+    "crates/kryvcord-wasm",
 ]
 
 [workspace.package]
