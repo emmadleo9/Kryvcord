@@ -12,6 +12,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(ClearUrls));
     registry.register(Box::new(SilentTyping));
     registry.register(Box::new(SilentMessageToggle));
+    registry.register(Box::new(MessageLogger));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -302,6 +303,141 @@ impl Plugin for SilentMessageToggle {
         let mut changed = body.clone();
         changed["flags"] = Value::from(flags | FLAG_SUPPRESS_NOTIFICATIONS);
         Verdict::Changed(changed)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Message Logger — remember messages locally (created / edited / deleted).
+// Observation only: never mutates traffic. Data lives in this plugin's KV
+// store on the user's machine; nothing is uploaded. Rendering deleted
+// messages in place needs the UI layer (documented Partial in PLUGINS.md).
+// Setting: `maxStored` (default 500) caps retained entries (oldest evicted).
+// ---------------------------------------------------------------------------
+
+pub struct MessageLogger;
+
+const MESSAGE_LOG_KEY: &str = "messages";
+
+impl Plugin for MessageLogger {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "message-logger",
+                "Message Logger",
+                "Stores deleted-message and edit history locally only (setting: maxStored, default 500). Observe-only; no mutation opt-in needed.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        let Some(id) = payload.get("id").and_then(|v| v.as_str()) else {
+            return Verdict::Pass;
+        };
+        let mut log = host
+            .kv_get(MESSAGE_LOG_KEY)
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        match name.as_str() {
+            "MESSAGE_CREATE" => {
+                let entry = serde_json::json!({
+                    "content": payload.get("content").cloned().unwrap_or(Value::Null),
+                    "author_id": payload.pointer("/author/id").cloned().unwrap_or(Value::Null),
+                    "author_name": payload.pointer("/author/username").cloned().unwrap_or(Value::Null),
+                    "channel_id": payload.get("channel_id").cloned().unwrap_or(Value::Null),
+                    "timestamp": payload.get("timestamp").cloned().unwrap_or(Value::Null),
+                    "edited_timestamp": Value::Null,
+                    "edits": [],
+                    "deleted": false,
+                });
+                log.insert(id.to_string(), entry);
+                evict_oldest(&mut log, host);
+            }
+            "MESSAGE_UPDATE" => {
+                let new_content = payload.get("content").cloned().unwrap_or(Value::Null);
+                match log.get_mut(id) {
+                    Some(entry) => {
+                        let old = entry.get("content").cloned().unwrap_or(Value::Null);
+                        if old != new_content && !old.is_null() {
+                            entry
+                                .get_mut("edits")
+                                .and_then(|e| e.as_array_mut())
+                                .map(|arr| arr.push(old));
+                        }
+                        entry["content"] = new_content;
+                        entry["edited_timestamp"] =
+                            payload.get("edited_timestamp").cloned().unwrap_or(Value::Null);
+                    }
+                    None => {
+                        // Partial update for a message we never saw created;
+                        // store what the update carries.
+                        log.insert(
+                            id.to_string(),
+                            serde_json::json!({
+                                "content": new_content,
+                                "author_id": payload.pointer("/author/id").cloned().unwrap_or(Value::Null),
+                                "author_name": payload.pointer("/author/username").cloned().unwrap_or(Value::Null),
+                                "channel_id": payload.get("channel_id").cloned().unwrap_or(Value::Null),
+                                "timestamp": payload.get("timestamp").cloned().unwrap_or(Value::Null),
+                                "edited_timestamp": payload.get("edited_timestamp").cloned().unwrap_or(Value::Null),
+                                "edits": [],
+                                "deleted": false,
+                            }),
+                        );
+                        evict_oldest(&mut log, host);
+                    }
+                }
+            }
+            "MESSAGE_DELETE" => {
+                if let Some(entry) = log.get_mut(id) {
+                    entry["deleted"] = Value::Bool(true);
+                    let preview = entry
+                        .get("content")
+                        .and_then(|c| c.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .take(80)
+                        .collect::<String>();
+                    let author = entry
+                        .get("author_name")
+                        .and_then(|a| a.as_str())
+                        .unwrap_or("unknown");
+                    host.notify(
+                        "Message deleted",
+                        &format!("{author}: {preview}"),
+                    );
+                }
+            }
+            _ => return Verdict::Pass,
+        }
+        host.kv_set(MESSAGE_LOG_KEY, Value::Object(log));
+        Verdict::Pass
+    }
+}
+
+/// Evict oldest-timestamp entries until the log fits `maxStored`.
+fn evict_oldest(log: &mut serde_json::Map<String, Value>, host: &dyn Host) {
+    let cap = host
+        .setting("maxStored")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(500) as usize;
+    while log.len() > cap {
+        let oldest = log
+            .iter()
+            .min_by_key(|(_, e)| {
+                e.get("timestamp").and_then(|t| t.as_str()).unwrap_or("").to_string()
+            })
+            .map(|(k, _)| k.clone());
+        match oldest {
+            Some(k) => {
+                log.remove(&k);
+            }
+            None => break,
+        }
     }
 }
 
