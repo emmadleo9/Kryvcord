@@ -1196,7 +1196,10 @@ mod tests {
 
     #[test]
     fn unindent_strips_leading_whitespace_per_line() {
-        assert_eq!(unindent_text("  hello\n\tworld\n   indented"), "hello\nworld\nindented");
+        assert_eq!(
+            unindent_text("  hello\n\tworld\n   indented"),
+            "hello\nworld\nindented"
+        );
         assert_eq!(unindent_text("no change"), "no change");
         assert_eq!(unindent_text(""), "");
         let mut p = Unindent;
