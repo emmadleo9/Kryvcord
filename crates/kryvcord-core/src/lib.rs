@@ -32,6 +32,12 @@ pub struct Config {
     /// Per-plugin user settings: `settings[plugin_id][key]`.
     #[serde(default)]
     pub settings: HashMap<String, HashMap<String, Value>>,
+    /// Per-plugin mutation opt-in: `mutate[plugin_id]`. A plugin may only
+    /// return `Changed`/`Drop`/`Reply` when this is explicitly `true`.
+    /// Absent means denied (default deny): enabling a plugin lets it
+    /// observe, never mutate, until the user opts in.
+    #[serde(default)]
+    pub mutate: HashMap<String, bool>,
     /// Per-plugin persistent KV store: `kv[plugin_id][key]`.
     #[serde(default)]
     pub kv: HashMap<String, HashMap<String, Value>>,
@@ -67,6 +73,12 @@ impl Config {
             .get(&manifest.id)
             .copied()
             .unwrap_or(manifest.enabled_by_default)
+    }
+
+    /// Mutation gate: only an explicit per-plugin opt-in allows a plugin
+    /// to change, drop, or locally answer traffic.
+    pub fn is_mutation_allowed(&self, plugin_id: &str) -> bool {
+        self.mutate.get(plugin_id).copied().unwrap_or(false)
     }
 }
 
@@ -182,6 +194,25 @@ impl Registry {
         }
     }
 
+    /// Whether this plugin may mutate traffic (explicit user opt-in;
+    /// default deny). `None` for an unregistered plugin id.
+    pub fn is_mutation_allowed(&self, plugin_id: &str) -> Option<bool> {
+        if self.plugins.iter().any(|p| p.manifest().id == plugin_id) {
+            Some(self.config.is_mutation_allowed(plugin_id))
+        } else {
+            None
+        }
+    }
+
+    pub fn set_mutation_allowed(&mut self, plugin_id: &str, allowed: bool) -> bool {
+        if self.plugins.iter().any(|p| p.manifest().id == plugin_id) {
+            self.config.mutate.insert(plugin_id.to_string(), allowed);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Run `event` through every enabled, subscribed plugin.
     pub fn dispatch(&mut self, event: &Event) -> Outcome {
         // Take the config out so plugins (self.plugins) and the per-call
@@ -223,6 +254,20 @@ impl Registry {
                         Verdict::Pass
                     }
                 }
+            };
+            // Mutation gate: without an explicit per-plugin opt-in the
+            // plugin can observe (and notify/log) but its verdicts that
+            // would alter traffic are downgraded to Pass.
+            let verdict = if verdict != Verdict::Pass
+                && !config.is_mutation_allowed(&plugin_id)
+            {
+                eprintln!(
+                    "[kryvcord] plugin {} tried to mutate without opt-in; treating as Pass (opt in with `kryvcord plugins allow-mutation {}`)",
+                    plugin_id, plugin_id
+                );
+                Verdict::Pass
+            } else {
+                verdict
             };
             match verdict {
                 Verdict::Pass => {}
@@ -359,7 +404,9 @@ mod tests {
     fn changed_payload_flows_through_chain() {
         let mut r = Registry::default();
         r.register(Box::new(Bump));
+        assert!(r.set_mutation_allowed("bump", true));
         r.register(Box::new(Bump2));
+        assert!(r.set_mutation_allowed("bump2", true));
         struct Bump2;
         impl Plugin for Bump2 {
             fn manifest(&self) -> &Manifest {
@@ -390,7 +437,9 @@ mod tests {
     fn drop_stops_chain() {
         let mut r = Registry::default();
         r.register(Box::new(Dropper));
+        assert!(r.set_mutation_allowed("dropper", true));
         r.register(Box::new(Bump));
+        assert!(r.set_mutation_allowed("bump", true));
         let out = r.dispatch(&dispatch_event());
         assert!(out.is_drop());
     }
@@ -399,6 +448,7 @@ mod tests {
     fn disabled_plugin_is_skipped() {
         let mut r = Registry::default();
         r.register(Box::new(Bump));
+        assert!(r.set_mutation_allowed("bump", true));
         assert!(r.set_enabled("bump", false));
         let out = r.dispatch(&dispatch_event());
         assert_eq!(out.verdict, Verdict::Pass);
@@ -428,6 +478,7 @@ mod tests {
         let mut r = Registry::default();
         r.register(Box::new(Panicker));
         r.register(Box::new(Bump));
+        assert!(r.set_mutation_allowed("bump", true));
         let out = r.dispatch(&dispatch_event());
         assert_eq!(out.changed(), Some(&json!({"n": 2})));
     }
@@ -463,6 +514,7 @@ mod tests {
         }
         let mut r = Registry::default();
         r.register(Box::new(Spy));
+        assert!(r.set_mutation_allowed("spy", true));
         let ev = Event::RestRequest {
             method: "GET".into(),
             url: "https://discord.com/api/v10/users/@me".into(),
@@ -502,5 +554,50 @@ mod tests {
             Some(&json!(42))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mutation_denied_by_default_even_when_enabled() {
+        // Enabled != allowed to mutate: Bump changes the payload, but
+        // without an explicit opt-in the registry downgrades to Pass.
+        let mut r = Registry::default();
+        r.register(Box::new(Bump));
+        assert_eq!(r.is_mutation_allowed("bump"), Some(false));
+        let out = r.dispatch(&dispatch_event());
+        assert_eq!(out.verdict, Verdict::Pass);
+        assert_eq!(out.changed(), None);
+
+        // Drop is a mutation too: denied by default.
+        let mut r = Registry::default();
+        r.register(Box::new(Dropper));
+        let out = r.dispatch(&dispatch_event());
+        assert_eq!(out.verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn mutation_opt_in_is_per_plugin() {
+        let mut r = Registry::default();
+        r.register(Box::new(Bump));
+        assert!(r.set_mutation_allowed("bump", true));
+        assert_eq!(r.is_mutation_allowed("bump"), Some(true));
+        let out = r.dispatch(&dispatch_event());
+        assert_eq!(out.changed(), Some(&json!({"n": 2})));
+        // Revoking restores the deny.
+        assert!(r.set_mutation_allowed("bump", false));
+        let out = r.dispatch(&dispatch_event());
+        assert_eq!(out.verdict, Verdict::Pass);
+        // Unknown ids are rejected.
+        assert!(!r.set_mutation_allowed("nope", true));
+        assert_eq!(r.is_mutation_allowed("nope"), None);
+    }
+
+    #[test]
+    fn mutate_field_defaults_for_old_config_files() {
+        // Old config.json without `mutate` must load, mutation denied.
+        let cfg: Config = serde_json::from_str("{}").unwrap();
+        assert!(!cfg.is_mutation_allowed("anything"));
+        let cfg: Config = serde_json::from_str(r#"{"mutate":{"clear-urls":true}}"#).unwrap();
+        assert!(cfg.is_mutation_allowed("clear-urls"));
+        assert!(!cfg.is_mutation_allowed("no-telemetry"));
     }
 }

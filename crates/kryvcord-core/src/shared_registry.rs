@@ -61,14 +61,14 @@ impl SharedRegistry {
                 }
             })
             .map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::Other, format!("watcher create: {e}"))
+                std::io::Error::other(format!("watcher create: {e}"))
             })?;
 
         let mut watcher = watcher;
         watcher
             .watch(&config_path, notify::RecursiveMode::NonRecursive)
             .map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::Other, format!("watcher watch: {e}"))
+                std::io::Error::other(format!("watcher watch: {e}"))
             })?;
 
         // Also spawn a periodic reload as fallback (every 5 seconds)
@@ -122,10 +122,7 @@ impl SharedRegistry {
         if let Ok(reg) = self.registry.lock() {
             reg.config().save(&self.config_path)
         } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Other,
-                "registry lock poisoned",
-            ))
+            Err(std::io::Error::other("registry lock poisoned"))
         }
     }
 }
