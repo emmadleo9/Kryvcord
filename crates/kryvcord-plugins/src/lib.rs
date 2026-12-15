@@ -16,6 +16,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(NoReplyMention));
     registry.register(Box::new(ReplyTimestamp));
     registry.register(Box::new(RelationshipNotifier));
+    registry.register(Box::new(GameActivityToggle));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -615,6 +616,53 @@ impl Plugin for RelationshipNotifier {
 }
 
 // ---------------------------------------------------------------------------
+// Game Activity Toggle — hide your own game activity from other users by
+// stripping `activities` from outgoing presence updates (gateway op 3).
+// Setting: `hideActivities` (bool, default true).
+// ---------------------------------------------------------------------------
+
+pub struct GameActivityToggle;
+
+impl Plugin for GameActivityToggle {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "game-activity-toggle",
+                "Game Activity Toggle",
+                "Hides your game activity by stripping activities from outgoing presence updates (setting: hideActivities, default true). Requires mutation opt-in.",
+                vec![Permission::GatewaySend],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewaySend { payload } = event else {
+            return Verdict::Pass;
+        };
+        // Presence update is gateway opcode 3.
+        if payload.get("op").and_then(|o| o.as_i64()) != Some(3) {
+            return Verdict::Pass;
+        }
+        let hide = host
+            .setting("hideActivities")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !hide {
+            return Verdict::Pass;
+        }
+        let activities = payload.pointer("/d/activities").and_then(|a| a.as_array());
+        match activities {
+            Some(arr) if !arr.is_empty() => {}
+            _ => return Verdict::Pass, // nothing to hide
+        }
+        let mut changed = payload.clone();
+        changed["d"]["activities"] = Value::Array(Vec::new());
+        Verdict::Changed(changed)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -1058,6 +1106,38 @@ mod tests {
         assert_eq!(host.notifications[0].0, "bob");
         assert_eq!(host.notifications[0].1, "is now offline (was online)");
         assert_eq!(p.manifest().id, "relationship-notifier");
+    }
+
+    #[test]
+    fn game_activity_toggle_strips_activities_from_presence() {
+        let mut p = GameActivityToggle;
+        let ev = Event::GatewaySend {
+            payload: json!({
+                "op": 3,
+                "d": {"since": 0, "status": "online",
+                      "activities": [{"name": "Some Game", "type": 0}], "afk": false}
+            }),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(v) => {
+                assert_eq!(v["d"]["activities"], json!([]));
+                assert_eq!(v["d"]["status"], json!("online"));
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Setting off: untouched.
+        assert_eq!(p.on_event(&mut BoolSettingHost(false), &ev), Verdict::Pass);
+        // Non-presence opcodes untouched.
+        let ev2 = Event::GatewaySend {
+            payload: json!({"op": 2, "d": {"token": "x"}}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev2), Verdict::Pass);
+        // Already-empty activities: untouched.
+        let ev3 = Event::GatewaySend {
+            payload: json!({"op": 3, "d": {"activities": []}}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev3), Verdict::Pass);
+        assert_eq!(p.manifest().id, "game-activity-toggle");
     }
 
     #[test]
