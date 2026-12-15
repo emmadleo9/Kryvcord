@@ -517,7 +517,26 @@ async fn cmd_launch(args: &[String]) -> Result<(), String> {
         None
     } else {
         match flag_value(flag_args, "--dll") {
-            Some(p) => Some(PathBuf::from(p)),
+            Some(p) => {
+                let path = PathBuf::from(&p);
+                if !path.exists() {
+                    return Err(format!("--dll {} does not exist", path.display()));
+                }
+                eprintln!(
+                    "[kryvcord] warning: loading DLL {} into Discord at your explicit \
+                     request. Kryvcord does not verify arbitrary DLLs: only pass a \
+                     kryvcord.dll you built yourself.",
+                    path.display()
+                );
+                if !kryvcord_launcher::is_kryvcord_dll_name(&path) {
+                    eprintln!(
+                        "[kryvcord] warning: {} does not look like Kryvcord's own loader \
+                         DLL (kryvcord.dll); it will run with full access inside Discord.",
+                        path.display()
+                    );
+                }
+                Some(path)
+            }
             None => kryvcord_launcher::default_dll_candidates()
                 .into_iter()
                 .find(|p| p.exists()),

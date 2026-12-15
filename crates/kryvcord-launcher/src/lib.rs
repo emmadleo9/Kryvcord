@@ -91,6 +91,19 @@ pub fn default_dll_candidates() -> Vec<PathBuf> {
     candidates
 }
 
+/// True when `path`'s file name looks like Kryvcord's own loader DLL.
+/// Anything else passed via `--dll` is arbitrary native code loaded
+/// into the Discord process — the CLI warns loudly for it.
+pub fn is_kryvcord_dll_name(path: &Path) -> bool {
+    match path.file_name().and_then(|n| n.to_str()) {
+        Some(name) => {
+            let lower = name.to_ascii_lowercase();
+            lower == "kryvcord.dll" || lower == "kryvcord_loader.dll"
+        }
+        None => false,
+    }
+}
+
 /// Launch `exe` (optionally loading `dll` into it first) with `args`.
 /// Returns the child process id on Windows.
 pub fn launch(exe: &Path, dll: Option<&Path>, args: &[String]) -> Result<u32, String> {
@@ -284,4 +297,22 @@ fn launch_windows(exe: &Path, dll: Option<&Path>, args: &[String]) -> Result<u32
         CloseHandle(proc.hProcess);
     }
     Ok(proc.dwProcessId)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kryvcord_dll_names_recognized() {
+        assert!(is_kryvcord_dll_name(Path::new(
+            r"C:\build\target\release\kryvcord.dll"
+        )));
+        assert!(is_kryvcord_dll_name(Path::new("KRYVCORD_LOADER.DLL")));
+        assert!(!is_kryvcord_dll_name(Path::new(r"C:\evil\other.dll")));
+        assert!(!is_kryvcord_dll_name(Path::new(
+            r"C:\evil\kryvcord.dll.bak"
+        )));
+        assert!(!is_kryvcord_dll_name(Path::new("")));
+    }
 }
