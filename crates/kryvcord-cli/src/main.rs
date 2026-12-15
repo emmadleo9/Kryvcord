@@ -23,8 +23,10 @@ USAGE:\n\
     Check Phoenix install, CA status, and build artifacts.\n\
   kryvcord ca\n\
     [mitm-experimental only, OFF by default] Generate/load the per-install local CA.\n\
-  kryvcord plugins [list|enable <id>|disable <id>]\n\
+  kryvcord plugins [list|enable <id>|disable <id>|allow-mutation <id>|deny-mutation <id>]\n\
     List built-in plugins or toggle them (persisted in config.json).\n\
+    Enabling lets a plugin observe only: mutation (Changed/Drop/Reply)\n\
+    requires the explicit per-plugin opt-in `allow-mutation` (default deny).\n\
   kryvcord themes [list|show <name>|set <name>|clear|import <.theme.css>]\n\
     List/show/select local themes (JSON files in <config dir>/themes).\n\
     v0.1 stores the selection locally only: applying a theme to the\n\
@@ -348,17 +350,19 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
         None | Some("list") => {
             for manifest in registry.manifests() {
                 let enabled = registry.is_enabled(&manifest.id).unwrap_or(false);
+                let mutate = registry.is_mutation_allowed(&manifest.id).unwrap_or(false);
                 let perms: Vec<String> = manifest
                     .permissions
                     .iter()
                     .map(|p| format!("{:?}", p))
                     .collect();
                 println!(
-                    "[{}] {:<16} {:<18} default={}  {}\n     {}",
+                    "[{}] {:<16} {:<18} default={} mutate={}  {}\n     {}",
                     if enabled { "x" } else { " " },
                     manifest.id,
                     manifest.name,
                     manifest.enabled_by_default,
+                    if mutate { "allow" } else { "deny" },
                     perms.join(", "),
                     manifest.description
                 );
@@ -376,13 +380,34 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
                     "plugin {id} {}",
                     if enable { "enabled" } else { "disabled" }
                 );
+                if enable && !registry.is_mutation_allowed(id).unwrap_or(false) {
+                    println!(
+                        "note: mutation is still denied for {id} — run `kryvcord plugins allow-mutation {id}` to let it change/drop traffic"
+                    );
+                }
+                Ok(())
+            } else {
+                Err(format!("unknown plugin id: {id}"))
+            }
+        }
+        Some("allow-mutation") | Some("deny-mutation") => {
+            let id = args.get(1).ok_or_else(|| {
+                "usage: kryvcord plugins allow-mutation|deny-mutation <id>".to_string()
+            })?;
+            let allow = args[0] == "allow-mutation";
+            if registry.set_mutation_allowed(id, allow) {
+                save_registry(&registry, args)?;
+                println!(
+                    "plugin {id} mutation {}",
+                    if allow { "allowed" } else { "denied" }
+                );
                 Ok(())
             } else {
                 Err(format!("unknown plugin id: {id}"))
             }
         }
         Some(other) => Err(format!(
-            "unknown plugins subcommand: {other} (try list|enable <id>|disable <id>)"
+            "unknown plugins subcommand: {other} (try list|enable <id>|disable <id>|allow-mutation <id>|deny-mutation <id>)"
         )),
     }
 }
@@ -489,6 +514,9 @@ fn cmd_import_vencord(args: &[String]) -> Result<(), String> {
     println!(
         "\nimport complete: {} plugins mapped, {} skipped",
         imported, skipped
+    );
+    println!(
+        "note: mutation opt-in is NOT granted by import (default deny) — run `kryvcord plugins allow-mutation <id>` per plugin"
     );
     Ok(())
 }
