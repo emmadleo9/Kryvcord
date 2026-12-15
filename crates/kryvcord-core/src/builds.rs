@@ -142,6 +142,42 @@ impl KnownBuild {
     }
 }
 
+/// Binary layout for the user-settings page entry in the pinned build,
+/// mapped in step 9 / re-verified in step 14 (see `docs/ARCHITECTURE.md`).
+/// The wrapper is the sole entry point to the settings page renderer:
+/// it supplies the `"user-settings"` element id and calls the render
+/// function. Data only — consumed solely by the loader's opt-in,
+/// log-only inline-hook spike after an exact fingerprint match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsHookLayout {
+    /// RVA of the settings wrapper (`"user-settings"` element id, then
+    /// calls `render_rva`). Size 0x33 in the pinned build.
+    pub wrapper_rva: u64,
+    /// RVA of the settings page render function.
+    pub render_rva: u64,
+    /// Offset of the wrapper's direct `call render_rva` instruction
+    /// from the wrapper start.
+    pub call_render_offset: u64,
+}
+
+/// Verified settings-hook layout for `phoenix-2.0.101321`.
+pub const PINNED_SETTINGS_HOOK_LAYOUT: SettingsHookLayout = SettingsHookLayout {
+    wrapper_rva: 0x3ae289,
+    render_rva: 0x230dd7,
+    call_render_offset: 0x25,
+};
+
+impl KnownBuild {
+    /// Settings-hook layout for this build, if one has been mapped.
+    pub fn settings_hook_layout(&self) -> Option<SettingsHookLayout> {
+        if self.version == "phoenix-2.0.101321" {
+            Some(PINNED_SETTINGS_HOOK_LAYOUT)
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
