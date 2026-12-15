@@ -85,6 +85,11 @@ pub struct ThemeRegistryLayout {
     /// Byte offset of the mode/flag byte at the entry tail
     /// (read by every consumer next to the colors pointer).
     pub mode_flag_offset: u64,
+    /// RVA of the embedded mana JSON blob in `.rdata` (parsed by the
+    /// loader at init; the runtime source for token names/order).
+    pub embedded_json_rva: u64,
+    /// Length of the embedded mana JSON blob in bytes.
+    pub embedded_json_len: u64,
 }
 
 impl ThemeRegistryLayout {
@@ -121,6 +126,8 @@ pub const PINNED_THEME_LAYOUT: ThemeRegistryLayout = ThemeRegistryLayout {
     colors_offset: 0x60,
     color_count: 752,
     mode_flag_offset: 0xc24,
+    embedded_json_rva: 0x15cb6fd0,
+    embedded_json_len: 0x3693e,
 };
 
 impl KnownBuild {
@@ -190,5 +197,12 @@ mod tests {
         }
         // Registry static must land in .data (RVA 0x1c6c3000, writable).
         assert!((0x1c6c3000..0x1c78e000).contains(&layout.registry_rva));
+        // Embedded JSON blob must fit inside .rdata
+        // (RVA 0x115f7000 + 0xb0cbc84 bytes).
+        assert!(layout.embedded_json_rva >= 0x115f7000);
+        assert!(
+            layout.embedded_json_rva + layout.embedded_json_len <= 0x115f7000 + 0xb0cbc84
+        );
+        assert_eq!(layout.embedded_json_len, 0x3693e);
     }
 }
