@@ -17,6 +17,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(ReplyTimestamp));
     registry.register(Box::new(RelationshipNotifier));
     registry.register(Box::new(GameActivityToggle));
+    registry.register(Box::new(Unindent));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -663,6 +664,59 @@ impl Plugin for GameActivityToggle {
 }
 
 // ---------------------------------------------------------------------------
+// Unindent — strip leading indentation from every line of outgoing
+// messages (useful when pasting pre-indented text).
+// ---------------------------------------------------------------------------
+
+pub struct Unindent;
+
+/// Remove leading spaces/tabs from each line.
+pub fn unindent_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(line.trim_start_matches([' ', '\t']));
+    }
+    out
+}
+
+impl Plugin for Unindent {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "unindent",
+                "Unindent",
+                "Strip leading indentation from outgoing message lines. Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { body, .. } = event else {
+            return Verdict::Pass;
+        };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let Some(content) = body.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        let cleaned = unindent_text(content);
+        if cleaned == content {
+            Verdict::Pass
+        } else {
+            let mut changed = body.clone();
+            changed["content"] = Value::String(cleaned);
+            Verdict::Changed(changed)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -1138,6 +1192,32 @@ mod tests {
         };
         assert_eq!(p.on_event(&mut NoHost, &ev3), Verdict::Pass);
         assert_eq!(p.manifest().id, "game-activity-toggle");
+    }
+
+    #[test]
+    fn unindent_strips_leading_whitespace_per_line() {
+        assert_eq!(unindent_text("  hello\n\tworld\n   indented"), "hello\nworld\nindented");
+        assert_eq!(unindent_text("no change"), "no change");
+        assert_eq!(unindent_text(""), "");
+        let mut p = Unindent;
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "  padded\n\tline"})),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(v) => assert_eq!(v["content"], json!("padded\nline")),
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        let ev2 = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "flat"})),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev2), Verdict::Pass);
+        assert_eq!(p.manifest().id, "unindent");
     }
 
     #[test]
