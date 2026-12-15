@@ -10,20 +10,15 @@ categories = ["embedded", "plugins", "wasm"]
 [features]
 default = []
 # Enable the full WASM runtime (requires wasmtime). Off by default.
-wasm-runtime = ["dep:wasmtime", "dep:wasmparser"]
+wasm-runtime = ["dep:wasmtime"]
 
 [dependencies]
 kryvcord-api = { path = "../kryvcord-api", features = [] }
 kryvcord-core = { path = "../kryvcord-core", features = [] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-thiserror = "1.0"
 
 [dependencies.wasmtime]
 version = "25.0"
 features = ["parallel-compilation", "gc", "cranelift"]
-optional = true
-
-[dependencies.wasmparser]
-version = "0.264"
 optional = true

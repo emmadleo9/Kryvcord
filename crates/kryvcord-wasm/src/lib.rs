@@ -14,22 +14,23 @@
 //! feature this crate is an inert stub.
 
 #[cfg(feature = "wasm-runtime")]
-mod runtime;
-#[cfg(feature = "wasm-runtime")]
 mod host;
 #[cfg(feature = "wasm-runtime")]
 mod loader;
+#[cfg(feature = "wasm-runtime")]
+mod runtime;
 
 #[cfg(feature = "wasm-runtime")]
-pub use runtime::{WasmRuntime, WasmPlugin, WasmError};
-#[cfg(feature = "wasm-runtime")]
 pub use loader::load_wasm_plugins;
+#[cfg(feature = "wasm-runtime")]
+pub use runtime::{WasmError, WasmPlugin, WasmRuntime};
 
 use std::path::Path;
 
 /// Stub functions when the feature is disabled — callers can unconditionally
 /// invoke them and get clear errors.
 #[cfg(not(feature = "wasm-runtime"))]
+#[derive(Debug)]
 pub struct WasmRuntime;
 
 #[cfg(not(feature = "wasm-runtime"))]

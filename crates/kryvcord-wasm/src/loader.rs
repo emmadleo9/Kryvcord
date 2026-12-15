@@ -1,6 +1,6 @@
-//! Load WASM plugins from a directory into the runtime.
+//! Load WASM plugins from a directory into the runtime (minimal skeleton).
 
-use crate::{WasmRuntime, WasmError};
+use crate::{WasmError, WasmRuntime};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -43,7 +43,8 @@ pub fn load_and_register(
 ) -> Result<(), String> {
     let mut runtime = WasmRuntime::new().map_err(|e| e.to_string())?;
     let plugins_dir = config_dir.join("plugins");
-    load_wasm_plugins(&plugins_dir, &mut runtime, Arc::new(Mutex::new(registry)))?;
+    let reg_clone = Arc::new(Mutex::new(std::mem::take(registry)));
+    load_wasm_plugins(&plugins_dir, &mut runtime, reg_clone)?;
     runtime.register_plugins(registry)
 }
 

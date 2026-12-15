@@ -177,7 +177,10 @@ mod runtime {
             log(&format!(
                 "settings-spike: wrapper fingerprint mismatch at {wrapper:#x} \
                  (got {}), skipping — layout does not apply to this binary",
-                head.iter().take(16).map(|b| format!("{b:02x}")).collect::<String>()
+                head.iter()
+                    .take(16)
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
             ));
             return;
         }
@@ -195,7 +198,8 @@ mod runtime {
             return;
         }
         let tramp_addr = tramp_mem as u64;
-        let trampoline = build_trampoline(&WRAPPER_PROLOGUE, wrapper + WRAPPER_PROLOGUE.len() as u64);
+        let trampoline =
+            build_trampoline(&WRAPPER_PROLOGUE, wrapper + WRAPPER_PROLOGUE.len() as u64);
         unsafe {
             std::ptr::copy_nonoverlapping(
                 trampoline.as_ptr(),
@@ -206,7 +210,7 @@ mod runtime {
         // Publish before patching so the detour can never observe 0.
         TRAMPOLINE.store(tramp_addr as usize, Ordering::SeqCst);
 
-        let patch = build_patch(detour as usize as u64);
+        let patch = build_patch(detour as *const () as usize as u64);
         let mut old_protect: u32 = 0;
         let patched = unsafe {
             VirtualProtect(
@@ -228,10 +232,18 @@ mod runtime {
                 wrapper as *mut u8,
                 WRAPPER_PROLOGUE.len(),
             );
-            FlushInstructionCache(GetCurrentProcess(), wrapper as *const c_void, WRAPPER_PROLOGUE.len());
+            FlushInstructionCache(
+                GetCurrentProcess(),
+                wrapper as *const c_void,
+                WRAPPER_PROLOGUE.len(),
+            );
             // Restore the page protection the wrapper page had (RX in
             // practice); fall back to RX if the query reported 0.
-            let restore = if old_protect != 0 { old_protect } else { PAGE_EXECUTE_READ };
+            let restore = if old_protect != 0 {
+                old_protect
+            } else {
+                PAGE_EXECUTE_READ
+            };
             let mut ignored: u32 = 0;
             VirtualProtect(
                 wrapper as *const c_void,

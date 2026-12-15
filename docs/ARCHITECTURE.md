@@ -435,6 +435,27 @@ locatable and hookable per build. Constants
 Next: the hook must construct a GPUI `PageContent` element (requires
 HostState layout + entity construction) — still blocked.
 
+Live verification step 15 (2026-12-15, pinned build, `kryvcord launch`):
+- Phoenix launched (PID 1364), loader injected, registry spike ran.
+- **Read-only:** all gates passed; entry snapshots match embedded JSON
+  exactly — entry 0 checksum `0xf1f7f220f819d2c` identical to offline
+  computation; `calibrated order=file perm=[0,1,2,3] tokens=752`.
+- **Theme mutation (default-on):** config-selected custom theme
+  `spiketest` applied automatically (no env gate); log shows
+  `entry 0 mutated: 3 colors from theme "spiketest"`,
+  `entry 1 mode Some("light") != theme mode dark; skipped`,
+  `entry 2 mutated: 3 colors from theme "spiketest"`,
+  `entry 3 mutated: 3 colors from theme "spiketest"` — dark entries
+  recolored, light entry untouched. Theme cleared via
+  `kryvcord themes clear` afterwards.
+- **Settings spike:** remains opt-in (`KRYVCORD_SETTINGS_HOOK_SPIKE=1`);
+  correctly reported disabled.
+- Afterwards Phoenix quit, classic Electron Discord restored
+  (`app-1.0.9273\Discord.exe` PID 16820). No Kryvcord artifacts
+  persisted in the restored client.
+Theme mutation is **working end-to-end for the pinned build, default-on
+via config** with only calibration + custom theme as gates.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented
