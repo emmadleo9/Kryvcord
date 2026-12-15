@@ -258,9 +258,7 @@ impl Registry {
             // Mutation gate: without an explicit per-plugin opt-in the
             // plugin can observe (and notify/log) but its verdicts that
             // would alter traffic are downgraded to Pass.
-            let verdict = if verdict != Verdict::Pass
-                && !config.is_mutation_allowed(&plugin_id)
-            {
+            let verdict = if verdict != Verdict::Pass && !config.is_mutation_allowed(&plugin_id) {
                 eprintln!(
                     "[kryvcord] plugin {} tried to mutate without opt-in; treating as Pass (opt in with `kryvcord plugins allow-mutation {}`)",
                     plugin_id, plugin_id

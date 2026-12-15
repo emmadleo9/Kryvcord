@@ -60,16 +60,12 @@ impl SharedRegistry {
                     }
                 }
             })
-            .map_err(|e| {
-                std::io::Error::other(format!("watcher create: {e}"))
-            })?;
+            .map_err(|e| std::io::Error::other(format!("watcher create: {e}")))?;
 
         let mut watcher = watcher;
         watcher
             .watch(&config_path, notify::RecursiveMode::NonRecursive)
-            .map_err(|e| {
-                std::io::Error::other(format!("watcher watch: {e}"))
-            })?;
+            .map_err(|e| std::io::Error::other(format!("watcher watch: {e}")))?;
 
         // Also spawn a periodic reload as fallback (every 5 seconds)
         let registry_clone = registry.clone();
