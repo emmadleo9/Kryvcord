@@ -15,6 +15,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(MessageLogger));
     registry.register(Box::new(NoReplyMention));
     registry.register(Box::new(ReplyTimestamp));
+    registry.register(Box::new(RelationshipNotifier));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -551,6 +552,69 @@ impl Plugin for ReplyTimestamp {
 }
 
 // ---------------------------------------------------------------------------
+// Relationship Notifier — notify when a tracked user's presence status
+// changes (online/offline/idle/dnd). Observation only (host.notify).
+// Previous statuses live in this plugin's KV store.
+// ---------------------------------------------------------------------------
+
+pub struct RelationshipNotifier;
+
+const PRESENCE_KEY: &str = "presence";
+
+impl Plugin for RelationshipNotifier {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "relationship-notifier",
+                "Relationship Notifier",
+                "Notifies when a user's presence status changes (tracked locally). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "PRESENCE_UPDATE" {
+            return Verdict::Pass;
+        }
+        let Some(user_id) = payload.pointer("/user/id").and_then(|v| v.as_str()) else {
+            return Verdict::Pass;
+        };
+        let Some(status) = payload.get("status").and_then(|s| s.as_str()) else {
+            return Verdict::Pass;
+        };
+        let username = payload
+            .pointer("/user/username")
+            .and_then(|u| u.as_str())
+            .unwrap_or("Someone");
+        let mut presence = host
+            .kv_get(PRESENCE_KEY)
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let previous = presence
+            .get(user_id)
+            .and_then(|e| e.get("status"))
+            .and_then(|s| s.as_str())
+            .map(|s| s.to_string());
+        presence.insert(
+            user_id.to_string(),
+            serde_json::json!({"status": status, "username": username}),
+        );
+        host.kv_set(PRESENCE_KEY, Value::Object(presence));
+        if let Some(prev) = previous {
+            if prev != status {
+                host.notify(username, &format!("is now {status} (was {prev})"));
+            }
+        }
+        Verdict::Pass
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -968,6 +1032,32 @@ mod tests {
         };
         assert_eq!(p.on_event(&mut NoHost, &ev3), Verdict::Pass);
         assert_eq!(p.manifest().id, "reply-timestamp");
+    }
+
+    #[test]
+    fn relationship_notifier_fires_on_status_change_only() {
+        let mut p = RelationshipNotifier;
+        let mut host = MapHost::default();
+        let presence = |status: &str| Event::GatewayDispatch {
+            name: "PRESENCE_UPDATE".into(),
+            payload: json!({
+                "user": {"id": "42", "username": "bob"},
+                "status": status,
+                "activities": []
+            }),
+        };
+        // First sighting: tracked, no notification.
+        assert_eq!(p.on_event(&mut host, &presence("online")), Verdict::Pass);
+        assert!(host.notifications.is_empty());
+        // Same status again: no notification.
+        p.on_event(&mut host, &presence("online"));
+        assert!(host.notifications.is_empty());
+        // Change: exactly one notification.
+        p.on_event(&mut host, &presence("offline"));
+        assert_eq!(host.notifications.len(), 1);
+        assert_eq!(host.notifications[0].0, "bob");
+        assert_eq!(host.notifications[0].1, "is now offline (was online)");
+        assert_eq!(p.manifest().id, "relationship-notifier");
     }
 
     #[test]
