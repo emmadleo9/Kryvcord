@@ -104,11 +104,7 @@ struct ScopedHost<'a> {
 
 impl Host for ScopedHost<'_> {
     fn setting(&self, key: &str) -> Option<Value> {
-        self.config
-            .settings
-            .get(&self.plugin_id)?
-            .get(key)
-            .cloned()
+        self.config.settings.get(&self.plugin_id)?.get(key).cloned()
     }
     fn kv_get(&self, key: &str) -> Option<Value> {
         self.config.kv.get(&self.plugin_id)?.get(key).cloned()
@@ -121,7 +117,8 @@ impl Host for ScopedHost<'_> {
             .insert(key.to_string(), value);
     }
     fn notify(&mut self, title: &str, body: &str) {
-        self.notifications.push((title.to_string(), body.to_string()));
+        self.notifications
+            .push((title.to_string(), body.to_string()));
     }
     fn log(&mut self, message: &str) {
         eprintln!("[kryvcord:{}] {}", self.plugin_id, message);
@@ -176,11 +173,7 @@ impl Registry {
     }
 
     pub fn set_enabled(&mut self, plugin_id: &str, enabled: bool) -> bool {
-        if self
-            .plugins
-            .iter()
-            .any(|p| p.manifest().id == plugin_id)
-        {
+        if self.plugins.iter().any(|p| p.manifest().id == plugin_id) {
             self.config.enabled.insert(plugin_id.to_string(), enabled);
             true
         } else {
@@ -219,17 +212,13 @@ impl Registry {
                 };
                 // A panicking plugin must never break traffic flow:
                 // degrade it to Pass.
-                let mut plugin_ref =
-                    std::panic::AssertUnwindSafe(&mut **plugin);
+                let mut plugin_ref = std::panic::AssertUnwindSafe(&mut **plugin);
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     plugin_ref.on_event(&mut host, &current)
                 })) {
                     Ok(v) => v,
                     Err(_) => {
-                        eprintln!(
-                            "[kryvcord] plugin {} panicked; treating as Pass",
-                            plugin_id
-                        );
+                        eprintln!("[kryvcord] plugin {} panicked; treating as Pass", plugin_id);
                         Verdict::Pass
                     }
                 }
@@ -463,7 +452,10 @@ mod tests {
                 // Echo what the plugin can see into the changed payload.
                 let mut p = e.payload().cloned().unwrap_or(Value::Null);
                 if let Event::RestRequest { headers, .. } = e {
-                    p["auth_seen"] = json!(headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.clone()));
+                    p["auth_seen"] = json!(headers
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                        .map(|(_, v)| v.clone()));
                 }
                 Verdict::Changed(p)
             }
@@ -489,10 +481,7 @@ mod tests {
 
     #[test]
     fn config_roundtrip() {
-        let dir = std::env::temp_dir().join(format!(
-            "kryvcord-test-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("kryvcord-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
         let mut cfg = Config::default();

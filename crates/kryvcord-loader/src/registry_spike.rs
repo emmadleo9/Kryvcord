@@ -458,9 +458,7 @@ mod runtime {
         // config-selected custom theme gate it; opt out with
         // KRYVCORD_DISABLE_THEME_MUTATION=1.
         let mut mutated = false;
-        if theme_mutation_enabled(
-            std::env::var_os("KRYVCORD_DISABLE_THEME_MUTATION").is_some(),
-        ) {
+        if theme_mutation_enabled(std::env::var_os("KRYVCORD_DISABLE_THEME_MUTATION").is_some()) {
             mutated = apply_selected_theme(base, &layout, &entries, &ptrs, &calibration, log);
         } else {
             log("registry-spike: theme mutation disabled via KRYVCORD_DISABLE_THEME_MUTATION");

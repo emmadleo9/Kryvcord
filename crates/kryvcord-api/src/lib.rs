@@ -226,9 +226,7 @@ impl Event {
     /// defense in depth. Upstream forwarding uses the original bytes.
     pub fn sanitized(mut self) -> Event {
         match &mut self {
-            Event::RestRequest {
-                headers, body, ..
-            } => {
+            Event::RestRequest { headers, body, .. } => {
                 *headers = redact_headers(headers);
                 if let Some(b) = body.as_mut() {
                     *b = redacted_value(b);

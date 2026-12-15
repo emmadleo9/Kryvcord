@@ -15,13 +15,15 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(TextReplace));
 }
 
-fn manifest(
-    id: &str,
-    name: &str,
-    description: &str,
-    permissions: Vec<Permission>,
-) -> Manifest {
-    Manifest::new(id, name, description, env!("CARGO_PKG_VERSION"), "kryvcord", permissions)
+fn manifest(id: &str, name: &str, description: &str, permissions: Vec<Permission>) -> Manifest {
+    Manifest::new(
+        id,
+        name,
+        description,
+        env!("CARGO_PKG_VERSION"),
+        "kryvcord",
+        permissions,
+    )
 }
 
 /// Extract `host` and `path` from an absolute URL without a URL parser dep.
@@ -115,7 +117,11 @@ fn split_trailing(token: &str) -> (&str, &str) {
         .char_indices()
         .rev()
         .find(|(_, c)| {
-            !c.is_whitespace() && !matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>' | ')' | ']' | '}')
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>' | ')' | ']' | '}'
+                )
         })
         .map(|(i, c)| i + c.len_utf8())
         .unwrap_or(token.len());

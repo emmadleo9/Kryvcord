@@ -47,13 +47,12 @@ impl ZlibStreamCodec {
                 let before_out = self.decompressor.total_out();
                 let status = self
                     .decompressor
-                    .decompress(
-                        &data[offset..],
-                        &mut buf,
-                        FlushDecompress::None,
-                    )
+                    .decompress(&data[offset..], &mut buf, FlushDecompress::None)
                     .map_err(|e| {
-                        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("zlib inflate: {e}"))
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("zlib inflate: {e}"),
+                        )
                     })?;
                 let consumed = (self.decompressor.total_in() - before_in) as usize;
                 let produced = (self.decompressor.total_out() - before_out) as usize;
@@ -87,11 +86,7 @@ impl ZlibStreamCodec {
             let before_in = self.compressor.total_in();
             let status = self
                 .compressor
-                .compress_vec(
-                    &payload[offset..],
-                    &mut out,
-                    FlushCompress::Sync,
-                )
+                .compress_vec(&payload[offset..], &mut out, FlushCompress::Sync)
                 .map_err(|e| {
                     std::io::Error::new(std::io::ErrorKind::Other, format!("zlib deflate: {e}"))
                 })?;
@@ -103,11 +98,9 @@ impl ZlibStreamCodec {
                 // Sync flush may need an extra empty call to emit the
                 // 00 00 FF FF marker; compress_vec with no input and
                 // Sync flush drives it out.
-                let _ = self.compressor.compress_vec(
-                    &[],
-                    &mut out,
-                    FlushCompress::Sync,
-                );
+                let _ = self
+                    .compressor
+                    .compress_vec(&[], &mut out, FlushCompress::Sync);
                 break;
             }
             if consumed == 0 && status == Status::Ok {
@@ -163,7 +156,10 @@ mod tests {
                     break;
                 }
             }
-            assert!(frame.ends_with(&FLUSH_SUFFIX), "frame must end with flush marker");
+            assert!(
+                frame.ends_with(&FLUSH_SUFFIX),
+                "frame must end with flush marker"
+            );
             out.push(0xFF); // separator sentinel, stripped below by caller splits
             out.pop();
         }

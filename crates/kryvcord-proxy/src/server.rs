@@ -136,7 +136,10 @@ async fn read_head<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Option<(S
             if buf.is_empty() {
                 return Ok(None);
             }
-            return Ok(Some((String::from_utf8_lossy(&buf).into_owned(), Vec::new())));
+            return Ok(Some((
+                String::from_utf8_lossy(&buf).into_owned(),
+                Vec::new(),
+            )));
         }
         buf.extend_from_slice(&chunk[..n]);
     }
@@ -200,15 +203,9 @@ async fn read_line<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8>> 
     Ok(out)
 }
 
-async fn read_exact_vec<S: AsyncRead + Unpin>(
-    stream: &mut S,
-    n: usize,
-) -> io::Result<Vec<u8>> {
+async fn read_exact_vec<S: AsyncRead + Unpin>(stream: &mut S, n: usize) -> io::Result<Vec<u8>> {
     if n > MAX_BODY_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "body too large",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
     }
     let mut buf = vec![0u8; n];
     stream.read_exact(&mut buf).await?;
@@ -237,10 +234,7 @@ async fn read_chunked<S: AsyncRead + Unpin>(stream: &mut S) -> io::Result<Vec<u8
         // Trailing CRLF after each chunk.
         let _ = read_exact_vec(stream, 2).await;
         if out.len() > MAX_BODY_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "body too large",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "body too large"));
         }
     }
     Ok(out)
@@ -257,8 +251,8 @@ async fn read_body<S: AsyncRead + Unpin>(
     if te.contains("chunked") {
         return read_chunked(stream).await;
     }
-    if let Some(len) = header_get(headers, "content-length")
-        .and_then(|v| v.trim().parse::<usize>().ok())
+    if let Some(len) =
+        header_get(headers, "content-length").and_then(|v| v.trim().parse::<usize>().ok())
     {
         return read_exact_vec(stream, len).await;
     }
@@ -308,11 +302,7 @@ async fn write_response<S: AsyncWrite + Unpin>(
     body: &[u8],
     close: bool,
 ) -> io::Result<()> {
-    let mut out = format!(
-        "HTTP/1.1 {} {}\r\n",
-        status,
-        reason_phrase(status)
-    );
+    let mut out = format!("HTTP/1.1 {} {}\r\n", status, reason_phrase(status));
     for (k, v) in headers {
         if matches!(
             k.as_str(),
@@ -424,7 +414,11 @@ async fn upstream_exchange<S: AsyncRead + AsyncWrite + Unpin>(
     headers: &Headers,
     body: &[u8],
 ) -> io::Result<(u16, Headers, Vec<u8>)> {
-    let mut req = format!("{} {} HTTP/1.1\r\n", method, if path.is_empty() { "/" } else { path });
+    let mut req = format!(
+        "{} {} HTTP/1.1\r\n",
+        method,
+        if path.is_empty() { "/" } else { path }
+    );
     req.push_str(&format!("host: {}\r\n", host));
     for (k, v) in headers {
         req.push_str(&format!("{}: {}\r\n", k, v));
@@ -435,10 +429,9 @@ async fn upstream_exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream.write_all(body).await?;
     stream.flush().await?;
 
-    let (head, leftover) =
-        read_head(&mut stream).await?.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::UnexpectedEof, "upstream closed")
-        })?;
+    let (head, leftover) = read_head(&mut stream)
+        .await?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "upstream closed"))?;
     let mut stream = Prefixed::new(leftover, stream);
     let (first, resp_headers) = parse_head(&head);
     let status: u16 = first
@@ -552,10 +545,8 @@ fn mask_key() -> [u8; 4] {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u32)
         .unwrap_or(0);
-    let mut x = COUNTER
-        .fetch_add(0x85EBCA6B, Ordering::Relaxed)
-        ^ nanos
-        ^ (std::process::id() << 16);
+    let mut x =
+        COUNTER.fetch_add(0x85EBCA6B, Ordering::Relaxed) ^ nanos ^ (std::process::id() << 16);
     // xorshift32
     x ^= x << 13;
     x ^= x >> 17;
@@ -644,9 +635,9 @@ async fn handle_websocket<S: AsyncRead + AsyncWrite + Unpin>(
     upstream.write_all(req.as_bytes()).await?;
     upstream.flush().await?;
 
-    let (head, leftover) = read_head(&mut upstream).await?.ok_or_else(|| {
-        io::Error::new(io::ErrorKind::UnexpectedEof, "upstream closed")
-    })?;
+    let (head, leftover) = read_head(&mut upstream)
+        .await?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "upstream closed"))?;
     let mut upstream = Prefixed::new(leftover, upstream);
     let (first, resp_headers) = parse_head(&head);
     let status: u16 = first
@@ -876,7 +867,10 @@ async fn run_http_loop<S: AsyncRead + AsyncWrite + Unpin>(
         print_notifications(&outcome);
 
         let (final_body, drop_encoding) = match &outcome.verdict {
-            Verdict::Reply { status, body: reply_body } => {
+            Verdict::Reply {
+                status,
+                body: reply_body,
+            } => {
                 let bytes = reply_body
                     .as_ref()
                     .map(|v| serde_json::to_vec(v).unwrap_or_default())
@@ -931,7 +925,14 @@ async fn run_http_loop<S: AsyncRead + AsyncWrite + Unpin>(
         let out_headers = filtered_headers(&resp_headers, resp_drop_encoding);
         // `upgrade`/`connection` were stripped above; response headers we
         // forward should not reintroduce them.
-        write_response(&mut stream, status, &out_headers, &final_resp_body, close_after).await?;
+        write_response(
+            &mut stream,
+            status,
+            &out_headers,
+            &final_resp_body,
+            close_after,
+        )
+        .await?;
         if close_after {
             return Ok(());
         }
@@ -1024,11 +1025,7 @@ async fn handle_conn(
 
 /// Serve the proxy on `addr` forever (spawn it and await a shutdown signal
 /// at the call site if you need graceful exit).
-pub async fn serve(
-    addr: SocketAddr,
-    registry: SharedRegistry,
-    ca: Arc<Ca>,
-) -> io::Result<()> {
+pub async fn serve(addr: SocketAddr, registry: SharedRegistry, ca: Arc<Ca>) -> io::Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client_config = upstream_client_config()?;
     let listener = TcpListener::bind(addr).await?;
@@ -1050,8 +1047,14 @@ mod tests {
 
     #[test]
     fn authority_and_target_parsing() {
-        assert_eq!(split_authority("discord.com:443", 443), ("discord.com".into(), 443));
-        assert_eq!(split_authority("discord.com", 443), ("discord.com".into(), 443));
+        assert_eq!(
+            split_authority("discord.com:443", 443),
+            ("discord.com".into(), 443)
+        );
+        assert_eq!(
+            split_authority("discord.com", 443),
+            ("discord.com".into(), 443)
+        );
         assert_eq!(
             target_parts("https://gateway.discord.gg/?v=10"),
             (Some("gateway.discord.gg".into()), "/?v=10".into(), true)
@@ -1064,7 +1067,8 @@ mod tests {
 
     #[test]
     fn head_parsing_lowercases_names() {
-        let (first, headers) = parse_head("POST /api HTTP/1.1\r\nHost: Discord.COM\r\nContent-Length: 5\r\n");
+        let (first, headers) =
+            parse_head("POST /api HTTP/1.1\r\nHost: Discord.COM\r\nContent-Length: 5\r\n");
         assert_eq!(first, "POST /api HTTP/1.1");
         assert_eq!(header_get(&headers, "host"), Some("Discord.COM"));
         assert_eq!(header_get(&headers, "content-length"), Some("5"));

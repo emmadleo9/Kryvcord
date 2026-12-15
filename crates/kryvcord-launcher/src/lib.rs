@@ -79,7 +79,11 @@ pub fn default_dll_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     let cwd = std::env::current_dir().unwrap_or_default();
     candidates.push(cwd.join("target").join("release").join("kryvcord.dll"));
-    candidates.push(cwd.join("target").join("release").join("kryvcord_loader.dll"));
+    candidates.push(
+        cwd.join("target")
+            .join("release")
+            .join("kryvcord_loader.dll"),
+    );
     candidates.push(cwd.join("target").join("debug").join("kryvcord.dll"));
     candidates.push(cwd.join("target").join("debug").join("kryvcord_loader.dll"));
     if let Ok(exe) = std::env::current_exe() {
@@ -288,7 +292,10 @@ fn launch_windows(exe: &Path, dll: Option<&Path>, args: &[String]) -> Result<u32
                 ),
             ));
         }
-        eprintln!("[kryvcord] queued {} into pid {}", dll_str, proc.dwProcessId);
+        eprintln!(
+            "[kryvcord] queued {} into pid {}",
+            dll_str, proc.dwProcessId
+        );
     }
 
     unsafe {

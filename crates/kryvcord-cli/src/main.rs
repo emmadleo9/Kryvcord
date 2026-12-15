@@ -1,9 +1,9 @@
 //! `kryvcord` CLI: doctor / ca / plugins / proxy / launch.
 
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 #[cfg(feature = "mitm-experimental")]
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 #[cfg(feature = "mitm-experimental")]
 use std::sync::Arc;
 
@@ -113,7 +113,8 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let report = locator::probe(&data).map_err(|e| format!("probe failed (not a PE image?): {e}"))?;
+    let report =
+        locator::probe(&data).map_err(|e| format!("probe failed (not a PE image?): {e}"))?;
     match kryvcord_core::builds::known_by_sha256(&hash)
         .or_else(|| kryvcord_core::builds::known_by_exe(&exe_name, data.len() as u64))
     {
@@ -159,7 +160,12 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
             ),
         }
         if !xref.callers.is_empty() {
-            let shown: Vec<String> = xref.callers.iter().take(6).map(|c| format!("{c:#x}")).collect();
+            let shown: Vec<String> = xref
+                .callers
+                .iter()
+                .take(6)
+                .map(|c| format!("{c:#x}"))
+                .collect();
             println!(
                 "    direct callers of func: {} ({})",
                 xref.callers.len(),
@@ -190,14 +196,22 @@ fn cmd_doctor() -> Result<(), String> {
     println!(
         "config file: {} {}",
         config_path().display(),
-        if config_path().exists() { "(exists)" } else { "(defaults)" }
+        if config_path().exists() {
+            "(exists)"
+        } else {
+            "(defaults)"
+        }
     );
 
     println!("\nPhoenix candidates:");
     let mut found = None;
     for candidate in kryvcord_launcher::default_discord_candidates() {
         let exists = candidate.exists();
-        println!("  [{}] {}", if exists { "ok" } else { "  " }, candidate.display());
+        println!(
+            "  [{}] {}",
+            if exists { "ok" } else { "  " },
+            candidate.display()
+        );
         if exists && found.is_none() {
             found = Some(candidate);
         }
@@ -276,9 +290,11 @@ fn cmd_doctor() -> Result<(), String> {
 fn cmd_ca() -> Result<(), String> {
     #[cfg(not(feature = "mitm-experimental"))]
     {
-        Err("disabled: MITM/CA support requires --features mitm-experimental \
+        Err(
+            "disabled: MITM/CA support requires --features mitm-experimental \
              (off by default, not in v0.1). No CA was generated."
-            .to_string())
+                .to_string(),
+        )
     }
     #[cfg(feature = "mitm-experimental")]
     {
@@ -286,13 +302,18 @@ fn cmd_ca() -> Result<(), String> {
         let ca = kryvcord_proxy::ensure_ca(&dir).map_err(|e| e.to_string())?;
         let cert = ca.dir.join(kryvcord_proxy::ca::CA_CERT_FILE);
         println!("CA certificate : {}", cert.display());
-        println!("CA private key : {} (keep private!)", ca.dir.join(kryvcord_proxy::ca::CA_KEY_FILE).display());
+        println!(
+            "CA private key : {} (keep private!)",
+            ca.dir.join(kryvcord_proxy::ca::CA_KEY_FILE).display()
+        );
         println!("SHA-256 fingerprint: {}", ca.fingerprint());
         println!("\nTrust this CA for your Windows user account only:");
         println!("  certutil -addstore -user Root \"{}\"", cert.display());
         println!("Remove it again with:");
         println!("  certutil -delstore -user Root \"Kryvcord Local CA\"");
-        println!("\nThe certificate is name-constrained to discord.com, discordapp.com and discord.gg.");
+        println!(
+            "\nThe certificate is name-constrained to discord.com, discordapp.com and discord.gg."
+        );
         Ok(())
     }
 }
@@ -327,7 +348,10 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
             let enable = args[0] == "enable";
             if registry.set_enabled(id, enable) {
                 save_registry(&registry)?;
-                println!("plugin {id} {}", if enable { "enabled" } else { "disabled" });
+                println!(
+                    "plugin {id} {}",
+                    if enable { "enabled" } else { "disabled" }
+                );
                 Ok(())
             } else {
                 Err(format!("unknown plugin id: {id}"))
@@ -349,14 +373,26 @@ fn cmd_themes(args: &[String]) -> Result<(), String> {
         None | Some("list") => {
             println!("themes dir: {}", dir.display());
             for t in theme::builtin_themes() {
-                let mark = if active.as_deref() == Some(t.name.as_str()) { "*" } else { " " };
-                println!("[{mark}] {:<16} (built-in, {} colors)", t.name, t.colors.len());
+                let mark = if active.as_deref() == Some(t.name.as_str()) {
+                    "*"
+                } else {
+                    " "
+                };
+                println!(
+                    "[{mark}] {:<16} (built-in, {} colors)",
+                    t.name,
+                    t.colors.len()
+                );
             }
             for path in theme::theme_files(&dir) {
                 match theme::Theme::load_many(&path) {
                     Ok(themes) => {
                         for t in &themes {
-                            let mark = if active.as_ref().is_some_and(|a| t.matches(a)) { "*" } else { " " };
+                            let mark = if active.as_ref().is_some_and(|a| t.matches(a)) {
+                                "*"
+                            } else {
+                                " "
+                            };
                             println!(
                                 "[{mark}] {:<16} (id {}, {} colors)  {}",
                                 t.name,
@@ -381,7 +417,10 @@ fn cmd_themes(args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| "usage: kryvcord themes show <name>".to_string())?;
             match theme::find_theme(&dir, name)? {
                 Some(t) => {
-                    println!("{}", serde_json::to_string_pretty(&t).map_err(|e| e.to_string())?);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&t).map_err(|e| e.to_string())?
+                    );
                     Ok(())
                 }
                 None => Err(format!("unknown theme: {name}")),
@@ -395,7 +434,10 @@ fn cmd_themes(args: &[String]) -> Result<(), String> {
                 Some(_) => {
                     registry.config_mut().theme = Some(name.clone());
                     save_registry(&registry)?;
-                    println!("theme {name} selected (saved to {})", config_path().display());
+                    println!(
+                        "theme {name} selected (saved to {})",
+                        config_path().display()
+                    );
                     println!("note: not applied to Phoenix yet — needs a GPUI locator for your build (blocked in v0.1)");
                     Ok(())
                 }
@@ -434,9 +476,11 @@ async fn cmd_proxy(args: &[String]) -> Result<(), String> {
     #[cfg(not(feature = "mitm-experimental"))]
     {
         let _ = args;
-        Err("disabled: MITM proxy requires --features mitm-experimental \
+        Err(
+            "disabled: MITM proxy requires --features mitm-experimental \
              (off by default, not in v0.1). Nothing was started."
-            .to_string())
+                .to_string(),
+        )
     }
     #[cfg(feature = "mitm-experimental")]
     {
@@ -458,9 +502,7 @@ async fn cmd_proxy(args: &[String]) -> Result<(), String> {
 }
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
-    args.windows(2)
-        .find(|w| w[0] == name)
-        .map(|w| w[1].clone())
+    args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone())
 }
 
 fn has_flag(args: &[String], name: &str) -> bool {

@@ -392,6 +392,29 @@ are the only gates; `KRYVCORD_DISABLE_THEME_MUTATION=1` opts out.
 Caveat: verification is via loader-log
 evidence + in-process values, not a screenshot comparison.
 
+ListModel setter trace step 13 (`probe25.py`, common-callee + VA64
+analysis): there are 26 distinct `ListModel<T>` type run-strings in
+`.rdata` (TimelineItem, SidebarRow, FriendItem, ThreadItem, ForumPostItem,
+PinnedItem, MemberListState, SwitcherRow, …). LEA references to their
+run-starts: 246 sites in 225 functions — and 78 of the 79 TimelineItem
+accessor functions are in that same cluster (one shared accessor
+pattern). **No** VA64 or RVA32 data references to any ListModel
+run-start exist in `.rdata`/`.data` (no vtable/type-table pointers to
+chase), and there are no `set_items`/`replace_all` strings anywhere.
+Common-callee analysis over the cluster is dominated by the accessor
+pair already known — selector-router lookup `0x9b5a4a0` and panic helper
+`0x113ec8b0` (195/225 functions each) — plus small string-free helpers
+(`0x90f1`, `0x134335`, `0x13436a`, …). Conclusion: the accessor cluster
+is the *consumer* side; the generic setter is monomorphized per `T` on
+the producer side and carries no `ListModel<Arc<TimelineItem>>` type
+string of its own, so common-callee-over-accessors cannot isolate it.
+Next trace must start from producers: functions that write the timeline
+model (chat-timeline-view update path feeding the selector store), then
+diff their callees against other ListModel producers (sidebar, friends).
+Two new locator anchors (`timeline list model type`, `generic list
+model type`) were added so `kryvcord probe` tracks this cluster per
+build. No filtering code in this step.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented

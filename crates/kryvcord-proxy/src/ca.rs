@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, DnValue, GeneralSubtree,
-    IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256,
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, DnValue, GeneralSubtree, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PKCS_ECDSA_P256_SHA256,
 };
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
@@ -166,10 +166,9 @@ impl Ca {
     }
 
     fn build_server_config(&self, host: &str) -> Result<Arc<ServerConfig>, String> {
-        let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256)
-            .map_err(|e| e.to_string())?;
-        let mut params = CertificateParams::new(vec![host.to_string()])
-            .map_err(|e| e.to_string())?;
+        let leaf_key = KeyPair::generate_for(&PKCS_ECDSA_P256_SHA256).map_err(|e| e.to_string())?;
+        let mut params =
+            CertificateParams::new(vec![host.to_string()]).map_err(|e| e.to_string())?;
         let mut name = DistinguishedName::new();
         name.push(DnType::CommonName, DnValue::Utf8String(host.to_string()));
         params.distinguished_name = name;
@@ -181,8 +180,7 @@ impl Ca {
         // `Issuer` is not Clone in rcgen 0.14; rebuild it from the stored
         // PEM pair per leaf (leaf configs are cached, so this is rare).
         let ca_key = KeyPair::from_pem(&self.key_pem).map_err(|e| e.to_string())?;
-        let issuer = Issuer::from_ca_cert_pem(&self.cert_pem, ca_key)
-            .map_err(|e| e.to_string())?;
+        let issuer = Issuer::from_ca_cert_pem(&self.cert_pem, ca_key).map_err(|e| e.to_string())?;
         let leaf = params
             .signed_by(&leaf_key, &issuer)
             .map_err(|e| e.to_string())?;

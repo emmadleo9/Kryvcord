@@ -74,6 +74,14 @@ pub const ANCHORS: &[Anchor] = &[
         name: "virtual list state type",
         needle: "virtual_list::state::VirtualListState",
     },
+    Anchor {
+        name: "timeline list model type",
+        needle: "binding::ListModel<alloc::rcs::arc::Arc<libdiscord_api::views::timeline::TimelineItem>>",
+    },
+    Anchor {
+        name: "generic list model type",
+        needle: "discord_desktop_shared::binding::ListModel<",
+    },
 ];
 
 /// Cap on recorded occurrences per anchor (counts are tiny in practice;
