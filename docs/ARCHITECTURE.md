@@ -319,6 +319,51 @@ read-only first spike would inline-hook wrapper `0x3ae289` to log
 settings opens. No settings hook is implemented; `hooks` stays
 fail-soft `Unsupported` for UI features other than the theme spike.
 
+Timeline/message step 10 findings (79 `TimelineItem` sites in 79
+functions — one site each): the data flow is selector store
+(`libdiscord::selector_router`) → `ListModel<Arc<TimelineItem>>`
+(`discord_desktop_shared::binding`, type string at `0x1168e610`) →
+GPUI virtual list (`VirtualListState` via `with_element_state`, 9
+instantiations ~`0x780` bytes, element-id keyed) → per-kind row
+renderers. 55 of the sites are tiny selector-read accessors
+(130/137 bytes): keyed by a `(u32, u32)` pair through router lookup
+`0x9b5a4a0`, then a vtable type-check against a constant at
+`0x11654040`, panicking via `0x113ec8b0` with the `ListModel` type
+string — they return the model handle, so filtering cannot happen
+there. The big candidates are row renderers: chat timeline render
+`0x6d4b9fa` (25 KB, entered via single-caller wrapper `0x6cac901`,
+references `TypingIndicator`) and the voice-message player renderer
+`0x69146d4` (20 KB, via `0x6a5c16d`; Play/Pause voice-message strings).
+Filtering conclusion: rows must be filtered **before** the
+`ListModel` is populated — render-side skipping would desync
+virtual-list indices/heights. The choke point is therefore the
+generic `ListModel` setter / selector-router update path, which has
+no `TimelineItem`-specific string (next trace target: `ListModel`
+method instantiations and `selector_router::Of<…Timeline…>` model
+types in the packed `.rdata` runs). No message filtering is
+implemented; timeline anchors remain locator candidates only.
+
+Producer trace step 11 (negative results, documented honestly): only
+4 distinct `TimelineItem` run-strings exist. The by-reference variant
+`&discord_desktop_shared::binding::ListModel<Arc<TimelineItem>>`
+(the would-be setter signature type) has **zero code LEA sites** — it
+lives only in data tables, so the `ListModel::set_items` instantiation
+carries no TimelineItem-specific code anchor to hook by string. The
+bare `Arc<TimelineItem>` string has one site (`0xa12038c`, another
+accessor-shaped function). `selector_router::Of<…>` types mentioning
+timeline are chat-timeline-view sub-models (`TopicModalChannel`,
+`HoverQuickReactions`, `DmWelcome`), not the items model. The router
+lookup `0x9b5a4a0` is generic infra (2,468 calls / 2,132 functions;
+77 overlap timeline funcs). The render wrapper `0x6cac901` (no
+strings) is a `Render`-adapter into `0x6d4b9fa`, and its module region
+(`0x6d2xxxx`/`0x6d5bxxx`) is a dense cluster of the generated
+130/137-byte accessors. Remaining producer trace: identify the generic
+`ListModel<T>` setter callee shared across item types (common-callee
+analysis over the cluster), then hook that instantiation for
+`Arc<TimelineItem>` — or intercept at the channel-view update that
+feeds it. Message filtering stays blocked on that trace; no code
+changes in this step.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented
