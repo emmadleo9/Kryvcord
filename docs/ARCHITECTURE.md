@@ -272,14 +272,17 @@ the pinned layout), takes entry 0's live colors, and tries both
 candidate token orders (file order, recovered by a raw-text scan since
 serde_json here has no `preserve_order`; alphabetical) × all 24 channel
 permutations until the leading 8 packed colors match exactly. Only a
-calibrated `(order, perm)` unlocks mutation. With
-`KRYVCORD_THEME_MUTATION=1`, a config-selected **custom** theme
+calibrated `(order, perm)` unlocks mutation. By default (step 13) a
+config-selected **custom** theme
 (`Config.theme` → `find_theme`, never a built-in mana id) is applied by
 name→index through the calibrated order/packing, into entries whose
 live mode string (header slot 3) matches the theme's `mode` (all
 entries when the theme has no mode); every write re-verifies the entry
 pointer against the expected static and is logged with the applied
 count. The mode-flag byte (`+0xC24`) is deliberately not touched yet.
+Mutation is default-on once calibration succeeds and a custom theme is
+selected; opt out with `KRYVCORD_DISABLE_THEME_MUTATION=1` (legacy
+`KRYVCORD_THEME_MUTATION=1` accepted, ignored).
 Unit tests cover hex parsing, packing/calibration (incl. the
 wrong-order negative), synthetic-entry application, and the JSON
 order scanner. Live verification still pending (Discord must be fully
@@ -383,9 +386,10 @@ Live verification step 12 (both spikes run end-to-end by the author,
   designed. Afterwards the test instance was quit, the theme cleared
   and removed, and a plain (no-loader) Discord relaunched.
 Theme application to the Phoenix UI is therefore **working end-to-end
-for the pinned build** behind the env opt-in; making it default-on via
-config (dropping the env gate) is the natural next step once the user
-confirms the visual result. Caveat: verification is via loader-log
+for the pinned build**. Step 13 makes it default-on via config
+(dropping the env opt-in): calibration + a config-selected custom theme
+are the only gates; `KRYVCORD_DISABLE_THEME_MUTATION=1` opts out.
+Caveat: verification is via loader-log
 evidence + in-process values, not a screenshot comparison.
 
 ## Vencord parity targets (phased, one milestone at a time)
@@ -399,7 +403,7 @@ lands only behind a proven per-build hook, fail-soft:
 |---|---|---|
 | Hundreds of JS plugins, loaded at runtime | Rust built-ins now; sandboxed WASM plugins against the capability `Host` API later. JS plugins would need an embedded QuickJS in the loader bridging a GPUI hook API that does not exist yet | API done; **no third-party runtime yet** |
 | Plugin store / settings sync / cloud | Local-first config (done); store/sync only for Kryvcord's own artifacts, after the loader can run third-party code safely | Blocked on sandbox + hooks |
-| CSS themes (BetterDiscord `.theme.css`) | Incompatible (no CSS/DOM). JSON palette loader done; align keys with mana `themes.rs` (`base/id/mode/light/colors/shadows/high_contrast`) and apply via GPUI locator | Config done; **apply blocked** |
+| CSS themes (BetterDiscord `.theme.css`) | Incompatible (no CSS/DOM). JSON palette loader done; custom themes apply live on the pinned build via the calibrated mana registry mutation (default-on, opt-out env) | Config done; **live apply verified (pinned build)** |
 | In-client settings UI for plugins | GPUI settings-page hook per pinned build | Blocked |
 | Built-in plugins (privacy/UI/message features) | Port concepts one at a time as Rust built-ins where local-only and rule-compliant (no self-bot, no token exposure) | 5 engine-only built-ins; rest blocked on hooks |
 | Network features (e.g. FakeNitro-style) | Excluded while MITM is gated: needs traffic rewriting + credential-bearing frames stripped for plugins first | **Blocked / gated** |

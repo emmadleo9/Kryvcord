@@ -15,12 +15,14 @@
 //! 4. header string pointers must land inside the host image and pass
 //!    length/capacity sanity before any byte is read.
 //!
-//! By default nothing is written. Theme mutation (step 8) additionally
-//! requires self-calibration against the embedded mana JSON in the same
-//! image (token order + channel packing learned from entry 0), an
-//! explicit `KRYVCORD_THEME_MUTATION=1`, and a config-selected custom
-//! theme; every write re-verifies the entry pointer. Disable the whole
-//! spike with `KRYVCORD_DISABLE_REGISTRY_SPIKE=1`.
+//! Theme mutation (step 8) additionally requires self-calibration
+//! against the embedded mana JSON in the same image (token order +
+//! channel packing learned from entry 0) and a config-selected custom
+//! theme; every write re-verifies the entry pointer. Mutation is on by
+//! default once calibration + a custom theme are present; opt out with
+//! `KRYVCORD_DISABLE_THEME_MUTATION=1` (the legacy
+//! `KRYVCORD_THEME_MUTATION=1` is accepted and ignored). Disable the
+//! whole spike with `KRYVCORD_DISABLE_REGISTRY_SPIKE=1`.
 
 use kryvcord_core::builds::ThemeRegistryLayout;
 
@@ -31,6 +33,12 @@ pub const GET_PROLOGUE_PREFIX: [u8; 9] = [0x53, 0x48, 0x83, 0xec, 0x20, 0x89, 0x
 /// True when `bytes` starts with the known `get()` prologue.
 pub fn prologue_matches(bytes: &[u8]) -> bool {
     bytes.starts_with(&GET_PROLOGUE_PREFIX)
+}
+
+/// Theme mutation is default-on; only `KRYVCORD_DISABLE_THEME_MUTATION`
+/// (or disabling the whole spike) turns it off.
+pub fn theme_mutation_enabled(mutation_disabled: bool) -> bool {
+    !mutation_disabled
 }
 
 /// One registry entry parsed per the pinned layout.
@@ -446,11 +454,16 @@ mod runtime {
             None => log("registry-spike: calibration failed; mutation unavailable"),
         }
 
-        // Mutation is opt-in until a live run verifies calibration:
-        // KRYVCORD_THEME_MUTATION=1 + a selected custom theme in config.
+        // Mutation is default-on (live-verified step 12): calibration +
+        // config-selected custom theme gate it; opt out with
+        // KRYVCORD_DISABLE_THEME_MUTATION=1.
         let mut mutated = false;
-        if std::env::var_os("KRYVCORD_THEME_MUTATION").is_some() {
+        if theme_mutation_enabled(
+            std::env::var_os("KRYVCORD_DISABLE_THEME_MUTATION").is_some(),
+        ) {
             mutated = apply_selected_theme(base, &layout, &entries, &ptrs, &calibration, log);
+        } else {
+            log("registry-spike: theme mutation disabled via KRYVCORD_DISABLE_THEME_MUTATION");
         }
         if mutated {
             log("registry-spike: done (theme mutation applied; see lines above)");
@@ -551,7 +564,7 @@ mod runtime {
         log: &dyn Fn(&str),
     ) -> bool {
         let Some(calib) = calibration else {
-            log("registry-spike: mutation requested but calibration unavailable; refusing");
+            log("registry-spike: calibration unavailable; theme mutation skipped");
             return false;
         };
         let order_name = calib.order_name.as_str();
@@ -559,7 +572,7 @@ mod runtime {
         let dir = kryvcord_core::config_dir();
         let cfg = kryvcord_core::Config::load(&dir.join("config.json"));
         let Some(selected) = cfg.theme.as_deref() else {
-            log("registry-spike: mutation requested but no theme selected in config");
+            log("registry-spike: no custom theme selected in config; skipping mutation");
             return false;
         };
         // Selecting a built-in mana theme needs no mutation: Phoenix
@@ -673,6 +686,9 @@ mod tests {
         assert!(!prologue_matches(&good[1..]));
         assert!(!prologue_matches(&[]));
         assert!(!prologue_matches(&[0x53, 0x48, 0x83]));
+        // Default-on: only the explicit disable flag turns mutation off.
+        assert!(theme_mutation_enabled(false));
+        assert!(!theme_mutation_enabled(true));
     }
 
     fn put_u64(b: &mut [u8], off: usize, v: u64) {

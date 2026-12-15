@@ -194,7 +194,10 @@ impl Registry {
         // ScopedHost (which needs &mut Config) can coexist.
         let mut config = std::mem::take(&mut self.config);
         let mut notifications: Vec<(String, String)> = Vec::new();
-        let mut current = event.clone();
+        // Defense in depth: no transport may hand a plugin a credential.
+        // Plugins only ever see the sanitized clone; Pass verdicts let
+        // transports forward the original bytes upstream.
+        let mut current = event.clone().sanitized();
         let mut final_verdict = Verdict::Pass;
         let mut modified = false;
 
@@ -437,6 +440,51 @@ mod tests {
         r.register(Box::new(Bump));
         let out = r.dispatch(&dispatch_event());
         assert_eq!(out.changed(), Some(&json!({"n": 2})));
+    }
+
+    #[test]
+    fn plugins_never_see_credentials() {
+        struct Spy;
+        impl Plugin for Spy {
+            fn manifest(&self) -> &Manifest {
+                Box::leak(Box::new(
+                    Manifest::new(
+                        "spy",
+                        "Spy",
+                        "test",
+                        "0",
+                        "test",
+                        vec![Permission::RestRequest, Permission::GatewaySend],
+                    )
+                    .enabled(),
+                ))
+            }
+            fn on_event(&mut self, _h: &mut dyn Host, e: &Event) -> Verdict {
+                // Echo what the plugin can see into the changed payload.
+                let mut p = e.payload().cloned().unwrap_or(Value::Null);
+                if let Event::RestRequest { headers, .. } = e {
+                    p["auth_seen"] = json!(headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.clone()));
+                }
+                Verdict::Changed(p)
+            }
+        }
+        let mut r = Registry::default();
+        r.register(Box::new(Spy));
+        let ev = Event::RestRequest {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            headers: vec![("Authorization".into(), "REAL-TOKEN".into())],
+            body: Some(json!({"token": "REAL-TOKEN", "content": "hi"})),
+        };
+        let out = r.dispatch(&ev);
+        let changed = out.changed().expect("spy echoes payload");
+        assert_eq!(changed["token"], json!("[redacted]"));
+        assert_eq!(changed["auth_seen"], json!("[redacted]"));
+        assert_eq!(changed["content"], json!("hi"));
+        // Caller's original event is untouched.
+        if let Event::RestRequest { body, .. } = &ev {
+            assert_eq!(body.as_ref().unwrap()["token"], json!("REAL-TOKEN"));
+        }
     }
 
     #[test]

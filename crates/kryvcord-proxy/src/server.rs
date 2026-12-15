@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use kryvcord_api::{Event, Verdict};
+use kryvcord_api::{redact_headers, Event, Verdict};
 use kryvcord_core::Registry;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -689,7 +689,7 @@ async fn handle_websocket<S: AsyncRead + AsyncWrite + Unpin>(
                 match opcode {
                     1 | 2 => {
                         let event = parse_json(&payload)
-                            .map(|v| Event::GatewaySend { payload: v });
+                            .map(|v| Event::GatewaySend { payload: v }).map(|e| e.sanitized());
                         let forward: Option<Vec<u8>> = match event {
                             Some(ev) => {
                                 let outcome = {
@@ -736,7 +736,8 @@ async fn handle_websocket<S: AsyncRead + AsyncWrite + Unpin>(
                                     let ev = Event::GatewayDispatch {
                                         name,
                                         payload: dispatch_payload,
-                                    };
+                                    }
+                                    .sanitized();
                                     let outcome = {
                                         let mut reg = ctx.registry.lock().await;
                                         reg.dispatch(&ev)
@@ -767,7 +768,14 @@ async fn handle_websocket<S: AsyncRead + AsyncWrite + Unpin>(
                     1 | 2 => {
                         let event = parse_json(&payload).map(|frame| {
                             let (name, dispatch_payload) = gateway_parts(&frame);
-                            (frame, Event::GatewayDispatch { name, payload: dispatch_payload })
+                            (
+                                frame,
+                                Event::GatewayDispatch {
+                                    name,
+                                    payload: dispatch_payload,
+                                }
+                                .sanitized(),
+                            )
                         });
                         let forward: Option<Vec<u8>> = match event {
                             Some((frame, ev)) => {
@@ -855,9 +863,12 @@ async fn run_http_loop<S: AsyncRead + AsyncWrite + Unpin>(
         let event = Event::RestRequest {
             method: method.clone(),
             url: url.clone(),
-            headers: headers.clone(),
+            // Plugins never see credentials; original headers are kept
+            // in `headers` for upstream forwarding below.
+            headers: redact_headers(&headers),
             body: parse_json(&body),
-        };
+        }
+        .sanitized();
         let outcome = {
             let mut reg = ctx.registry.lock().await;
             reg.dispatch(&event)
@@ -906,7 +917,8 @@ async fn run_http_loop<S: AsyncRead + AsyncWrite + Unpin>(
             url: url.clone(),
             status,
             body: parse_json(&resp_body),
-        };
+        }
+        .sanitized();
         let outcome2 = {
             let mut reg = ctx.registry.lock().await;
             reg.dispatch(&resp_event)
