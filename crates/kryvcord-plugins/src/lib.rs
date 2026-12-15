@@ -18,7 +18,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(RelationshipNotifier));
     registry.register(Box::new(GameActivityToggle));
     registry.register(Box::new(Unindent));
-    registry.register(Box::new(TypingTweaks));
+    registry.register(Box::new(TypingTweaks::new()));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
