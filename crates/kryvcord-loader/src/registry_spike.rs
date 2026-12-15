@@ -14,8 +14,12 @@
 //! 3. each returned pointer must equal the expected static address;
 //! 4. header string pointers must land inside the host image and pass
 //!    length/capacity sanity before any byte is read.
-//! Nothing is written to Phoenix memory. Disable with
-//! `KRYVCORD_DISABLE_REGISTRY_SPIKE=1`.
+//! By default nothing is written. Theme mutation (step 8) additionally
+//! requires self-calibration against the embedded mana JSON in the same
+//! image (token order + channel packing learned from entry 0), an
+//! explicit `KRYVCORD_THEME_MUTATION=1`, and a config-selected custom
+//! theme; every write re-verifies the entry pointer. Disable the whole
+//! spike with `KRYVCORD_DISABLE_REGISTRY_SPIKE=1`.
 
 use kryvcord_core::builds::ThemeRegistryLayout;
 
@@ -721,5 +725,100 @@ mod tests {
         let parsed = parse_entry(&e, &PINNED_THEME_LAYOUT, &fake_resolve).unwrap();
         assert_eq!(parsed.strings[0], None);
         assert_eq!(parsed.colors.len(), 752);
+    }
+
+    #[test]
+    fn hex_and_pack_roundtrip() {
+        assert_eq!(
+            parse_hex_rgba("#5865f2ff"),
+            Some([0x58, 0x65, 0xf2, 0xff])
+        );
+        assert_eq!(parse_hex_rgba("#5865f2"), Some([0x58, 0x65, 0xf2, 0xff]));
+        assert_eq!(parse_hex_rgba("5865f2ff"), None);
+        assert_eq!(parse_hex_rgba("#5865f"), None);
+        assert_eq!(parse_hex_rgba("#zzzzzz"), None);
+        // perm [3,0,1,2] packs A into the top byte (ARGB).
+        assert_eq!(pack_color([3, 0, 1, 2], [0x58, 0x65, 0xf2, 0xff]), 0xff58_65f2);
+        assert_eq!(pack_color([0, 1, 2, 3], [0x58, 0x65, 0xf2, 0xff]), 0x5865_f2ff);
+        assert_eq!(all_perms().len(), 24);
+    }
+
+    #[test]
+    fn calibrate_finds_perm_and_order() {
+        // Runtime colors packed ARGB in file order over names b,a,c,...
+        let vals: Vec<(&str, [u8; 4])> = vec![
+            ("beta", [0x11, 0x22, 0x33, 0xff]),
+            ("alpha", [0x44, 0x55, 0x66, 0x80]),
+            ("gamma", [0x77, 0x88, 0x99, 0xff]),
+            ("delta", [0xaa, 0xbb, 0xcc, 0xff]),
+            ("eps", [0x01, 0x02, 0x03, 0xff]),
+        ];
+        let file_order: Vec<String> = vals.iter().map(|(n, _)| n.to_string()).collect();
+        let runtime: Vec<u32> = vals
+            .iter()
+            .map(|(_, v)| pack_color([3, 0, 1, 2], *v))
+            .collect();
+        let value_of = |name: &str| {
+            vals.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| *v)
+        };
+        assert_eq!(
+            calibrate_perm(&runtime, &file_order, &value_of),
+            Some([3, 0, 1, 2])
+        );
+        // Alphabetical order must not calibrate against file-order runtime.
+        let mut alpha = file_order.clone();
+        alpha.sort();
+        assert_eq!(calibrate_perm(&runtime, &alpha, &value_of), None);
+        // Too few runtime colors => no calibration.
+        assert_eq!(calibrate_perm(&runtime[..3], &file_order, &value_of), None);
+    }
+
+    #[test]
+    fn apply_theme_writes_only_overrides() {
+        let mut entry = synthetic_entry();
+        let order: Vec<String> = ["t0", "t1", "t2"].iter().map(|s| s.to_string()).collect();
+        let before = entry.clone();
+        let n = apply_theme(&mut entry, &PINNED_THEME_LAYOUT, &order, [0, 1, 2, 3], &|name| {
+            match name {
+                "t0" => parse_hex_rgba("#5865f2ff"),
+                "t2" => parse_hex_rgba("#000000"),
+                _ => None,
+            }
+        });
+        assert_eq!(n, 2);
+        // t0 at colors[0] offset 0x60, packed RGBA as-is.
+        assert_eq!(u32_at(&entry, 0x60), 0x5865_f2ff);
+        // t1 untouched (still 0xff0c0c0e from synthetic_entry).
+        assert_eq!(u32_at(&entry, 0x64), 0xff0c_0c0e);
+        // t2 at colors[2].
+        assert_eq!(u32_at(&entry, 0x68), 0x0000_00ff);
+        // Header/tail untouched.
+        assert_eq!(&entry[..0x60], &before[..0x60]);
+        assert_eq!(entry[0xc24], 1);
+    }
+
+    #[test]
+    fn scan_colors_objects_file_order() {
+        let text = r#"{"name":"Mana","themes":[{"name":"Dark","colors":{"zeta":"#111111ff","alpha":"#22222280"},"shadows":{}},{"name":"Light","colors":{"alpha":"#333333ff"}}]}"#;
+        let objects = scan_colors_objects(text);
+        assert_eq!(objects.len(), 2);
+        assert_eq!(
+            objects[0],
+            vec![
+                ("zeta".to_string(), "#111111ff".to_string()),
+                ("alpha".to_string(), "#22222280".to_string()),
+            ]
+        );
+        assert_eq!(
+            objects[1],
+            vec![("alpha".to_string(), "#333333ff".to_string())]
+        );
+        // The word colors inside a string value must not fake an object.
+        let tricky = r#"{"note":"colors are nice","themes":[{"colors":{"a":"#000000ff"}}]}"#;
+        let objs = scan_colors_objects(tricky);
+        assert_eq!(objs.len(), 1);
+        assert_eq!(objs[0][0].0, "a");
     }
 }

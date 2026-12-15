@@ -200,9 +200,7 @@ mod tests {
         // Embedded JSON blob must fit inside .rdata
         // (RVA 0x115f7000 + 0xb0cbc84 bytes).
         assert!(layout.embedded_json_rva >= 0x115f7000);
-        assert!(
-            layout.embedded_json_rva + layout.embedded_json_len <= 0x115f7000 + 0xb0cbc84
-        );
+        assert!(layout.embedded_json_rva + layout.embedded_json_len <= 0x115f7000 + 0xb0cbc84);
         assert_eq!(layout.embedded_json_len, 0x3693e);
     }
 }
