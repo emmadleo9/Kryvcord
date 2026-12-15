@@ -14,6 +14,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(SilentMessageToggle));
     registry.register(Box::new(MessageLogger));
     registry.register(Box::new(NoReplyMention));
+    registry.register(Box::new(ReplyTimestamp));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -508,6 +509,48 @@ impl Plugin for NoReplyMention {
 }
 
 // ---------------------------------------------------------------------------
+// Reply Timestamp — annotate incoming replies with their send time as a
+// local subtext line. (Hover-style UI rendering needs the UI layer.)
+// ---------------------------------------------------------------------------
+
+pub struct ReplyTimestamp;
+
+impl Plugin for ReplyTimestamp {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "reply-timestamp",
+                "Reply Timestamp",
+                "Appends a '-# reply · <time>' subtext to incoming replies (local view only). Requires mutation opt-in.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" || payload.get("message_reference").is_none() {
+            return Verdict::Pass;
+        }
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        if content.contains("\n-# reply · ") {
+            return Verdict::Pass; // already annotated
+        }
+        let Some(ts) = payload.get("timestamp").and_then(|t| t.as_str()) else {
+            return Verdict::Pass;
+        };
+        let mut changed = payload.clone();
+        changed["content"] = Value::String(format!("{content}\n-# reply · {ts}"));
+        Verdict::Changed(changed)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -884,6 +927,47 @@ mod tests {
         };
         assert_eq!(p.on_event(&mut NoHost, &ev3), Verdict::Pass);
         assert_eq!(p.manifest().id, "no-reply-mention");
+    }
+
+    #[test]
+    fn reply_timestamp_annotates_replies_only() {
+        let mut p = ReplyTimestamp;
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "content": "thanks!",
+                "timestamp": "2026-01-01T12:00:00.000000+00:00",
+                "message_reference": {"message_id": "5", "channel_id": "1"}
+            }),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(v) => {
+                assert_eq!(
+                    v["content"],
+                    json!("thanks!\n-# reply · 2026-01-01T12:00:00.000000+00:00")
+                );
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Not a reply: untouched.
+        let ev2 = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "content": "hi",
+                "timestamp": "2026-01-01T12:00:00.000000+00:00"
+            }),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev2), Verdict::Pass);
+        // Missing timestamp: untouched.
+        let ev3 = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "content": "hi",
+                "message_reference": {"message_id": "5"}
+            }),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev3), Verdict::Pass);
+        assert_eq!(p.manifest().id, "reply-timestamp");
     }
 
     #[test]

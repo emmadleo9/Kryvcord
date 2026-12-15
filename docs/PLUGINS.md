@@ -30,7 +30,7 @@ without the explicit per-plugin opt-in
 | ClearURLs | `clear-urls` | Done | Strips tracking query params from message links. |
 | TextReplace | `text-replace` | Done | User find/replace rules on outgoing message text. |
 | NoReplyMention | `no-reply-mention` | Done | Sets `allowed_mentions.replied_user=false` on outgoing replies. |
-| ReplyTimestamp | `reply-timestamp` | Planned | Annotates replies with a timestamp subtext locally. |
+| ReplyTimestamp | `reply-timestamp` | Partial | Annotates replies with a timestamp subtext locally; hover UI needs UI layer. |
 | QuickReply | — | Impossible (network) | Needs a composer keybind hook; no GPUI composer locator exists yet. |
 | QuickMention | — | Impossible (network) | Needs composer mention insertion; UI-layer blocked. |
 | RelationshipNotifier | `relationship-notifier` | Planned | Notifies on friend presence/status changes via gateway events. |
