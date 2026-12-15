@@ -415,6 +415,26 @@ Two new locator anchors (`timeline list model type`, `generic list
 model type`) were added so `kryvcord probe` tracks this cluster per
 build. No filtering code in this step.
 
+Settings page hook spike step 14 (`probe26.py`, `settings_spike.rs`):
+the settings page is entered via a sole wrapper at `0x3ae289` (size
+0x33, caller `0xf6f00`) which stores its four register arguments,
+places the `"user-settings"` element-id string (`len=0xd`) in `rdx`,
+passes its length in `r8d`, and `call`s the renderer at `0x230dd7`
+(size 0xb6f). The wrapper's first 16 bytes are a clean, RIP-free
+prologue (`push rsi; sub rsp,0x30; mov rax,r8; mov rsi,rcx;
+mov [rsp+0x28],rdx`). A log-only inline-hook spike
+(`crates/kryvcord-loader/src/settings_spike.rs`, opt-in via
+`KRYVCORD_SETTINGS_HOOK_SPIKE=1`) replaces those 16 bytes with an
+absolute jump to a detour that logs the call (rcx/rdx/r8/r9) and
+executes the stolen instructions from a trampoline before jumping back.
+All gates are fail-soft (build fingerprint, wrapper fingerprint, opt-in
+env). No page mutation; the spike only proves the entry point is
+locatable and hookable per build. Constants
+`SettingsHookLayout`/`PINNED_SETTINGS_HOOK_LAYOUT` and
+`KnownBuild::settings_hook_layout()` added to `builds.rs` with tests.
+Next: the hook must construct a GPUI `PageContent` element (requires
+HostState layout + entity construction) — still blocked.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented

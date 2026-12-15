@@ -239,4 +239,20 @@ mod tests {
         assert!(layout.embedded_json_rva + layout.embedded_json_len <= 0x115f7000 + 0xb0cbc84);
         assert_eq!(layout.embedded_json_len, 0x3693e);
     }
+
+    #[test]
+    fn pinned_settings_hook_layout_is_self_consistent() {
+        let layout = PINNED_SETTINGS_HOOK_LAYOUT;
+        let known = KNOWN_BUILDS[0].clone();
+        assert_eq!(known.settings_hook_layout(), Some(layout));
+        // Both RVAs inside .text (RVA 0x1000, raw size 0x115f6000).
+        assert!((0x1000..0x115f7000).contains(&layout.wrapper_rva));
+        assert!((0x1000..0x115f7000).contains(&layout.render_rva));
+        assert!(layout.call_render_offset < 0x33);
+        // Every other build gets no layout.
+        let mut other = known;
+        other.version = "phoenix-9.9.9".into();
+        assert_eq!(other.settings_hook_layout(), None);
+        assert_eq!(other.theme_layout(), None);
+    }
 }

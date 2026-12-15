@@ -9,6 +9,7 @@
 
 pub mod hooks;
 pub mod registry_spike;
+pub mod settings_spike;
 
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
@@ -65,6 +66,7 @@ fn init_inner() {
         }
     }
     registry_spike::run_spike(&log_line);
+    settings_spike::run_spike(&log_line);
     let reg = registry().lock().unwrap_or_else(|p| p.into_inner());
     let enabled: Vec<String> = reg
         .manifests()
