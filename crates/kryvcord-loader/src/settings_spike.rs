@@ -130,7 +130,7 @@ mod runtime {
         a4: *const c_void,
     ) -> *const c_void {
         let n = CALLS.fetch_add(1, Ordering::SeqCst) + 1;
-        if n <= 20 || n % 100 == 0 {
+        if n <= 20 || n.is_multiple_of(100) {
             let _ = std::panic::catch_unwind(|| {
                 crate::log_line(&format!(
                     "settings-spike: wrapper called #{n} rcx={a1:p} rdx={a2:p} \

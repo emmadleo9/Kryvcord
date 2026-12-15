@@ -278,7 +278,7 @@ fn launch_windows(exe: &Path, dll: Option<&Path>, args: &[String]) -> Result<u32
         let apc_fn: usize = load_library_addr;
         let queued = unsafe {
             QueueUserAPC(
-                Some(std::mem::transmute(apc_fn)),
+                Some(std::mem::transmute::<usize, unsafe extern "system" fn(usize)>(apc_fn)),
                 proc.hThread,
                 remote as usize,
             )

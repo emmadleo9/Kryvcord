@@ -243,7 +243,7 @@ mod tests {
     #[test]
     fn pinned_settings_hook_layout_is_self_consistent() {
         let layout = PINNED_SETTINGS_HOOK_LAYOUT;
-        let known = KNOWN_BUILDS[0].clone();
+        let known = KNOWN_BUILDS[0];
         assert_eq!(known.settings_hook_layout(), Some(layout));
         // Both RVAs inside .text (RVA 0x1000, raw size 0x115f6000).
         assert!((0x1000..0x115f7000).contains(&layout.wrapper_rva));
@@ -251,7 +251,7 @@ mod tests {
         assert!(layout.call_render_offset < 0x33);
         // Every other build gets no layout.
         let mut other = known;
-        other.version = "phoenix-9.9.9".into();
+        other.version = "phoenix-9.9.9";
         assert_eq!(other.settings_hook_layout(), None);
         assert_eq!(other.theme_layout(), None);
     }
