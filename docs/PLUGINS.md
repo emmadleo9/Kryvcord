@@ -42,7 +42,7 @@ without the explicit per-plugin opt-in
 | Translate | — | Planned | Needs a user-configured translation provider; the plugin host has no HTTP access by design. |
 | ShikiCodeblocks | — | Impossible (network) | Code highlighting is message rendering; Phoenix GPUI has no CSS/DOM surface for it. |
 | CtrlEnterSend | — | Impossible (network) | Keybind behavior lives in the composer; UI-layer blocked. |
-| TypingTweaks | `typing-tweaks` | Planned | Throttles outgoing typing indicators. |
+| TypingTweaks | `typing-tweaks` | Done | Throttles outgoing typing indicators (per-channel, setting: minIntervalSec). |
 | NoTypingAnimation | — | Impossible (network) | Animates the typing-indicator UI; rendering-only. |
 | AddAttachments | — | Impossible (network) | File picking/upload construction lives in the composer/UI; proxy only sees JSON. |
 | MessageClickActions | — | Impossible (network) | Click handling is client UI; no locator yet. |

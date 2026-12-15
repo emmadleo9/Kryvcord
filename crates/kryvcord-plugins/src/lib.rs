@@ -18,6 +18,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(RelationshipNotifier));
     registry.register(Box::new(GameActivityToggle));
     registry.register(Box::new(Unindent));
+    registry.register(Box::new(TypingTweaks));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -717,6 +718,70 @@ impl Plugin for Unindent {
 }
 
 // ---------------------------------------------------------------------------
+// Typing Tweaks — throttle outgoing typing indicators to at most one per
+// `minIntervalSec` (default 5s) per channel, instead of Discord's ~9s
+// heartbeat pattern. Complements SilentTyping (which drops all of them).
+// ---------------------------------------------------------------------------
+
+pub struct TypingTweaks {
+    last_sent: std::collections::HashMap<String, std::time::Instant>,
+}
+
+impl TypingTweaks {
+    pub fn new() -> Self {
+        TypingTweaks {
+            last_sent: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl Default for TypingTweaks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Plugin for TypingTweaks {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "typing-tweaks",
+                "Typing Tweaks",
+                "Throttles outgoing typing indicators (setting: minIntervalSec, default 5). Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { method, url, .. } = event else {
+            return Verdict::Pass;
+        };
+        if !method.eq_ignore_ascii_case("POST") {
+            return Verdict::Pass;
+        }
+        let (_, path) = split_url(url);
+        let path = path.split('?').next().unwrap_or(&path);
+        if !path.ends_with("/typing") {
+            return Verdict::Pass;
+        }
+        let interval = host
+            .setting("minIntervalSec")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(5);
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_sent.get(path) {
+            if now.duration_since(*last).as_secs() < interval {
+                return Verdict::Drop;
+            }
+        }
+        self.last_sent.insert(path.to_string(), now);
+        Verdict::Pass
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -1221,6 +1286,32 @@ mod tests {
         };
         assert_eq!(p.on_event(&mut NoHost, &ev2), Verdict::Pass);
         assert_eq!(p.manifest().id, "unindent");
+    }
+
+    #[test]
+    fn typing_tweaks_throttles_repeat_typing_indicators() {
+        let mut p = TypingTweaks::new();
+        let typing = |channel: &str| Event::RestRequest {
+            method: "POST".into(),
+            url: format!("https://discord.com/api/v10/channels/{channel}/typing"),
+            headers: vec![],
+            body: None,
+        };
+        // First indicator passes and is recorded.
+        assert_eq!(p.on_event(&mut NoHost, &typing("1")), Verdict::Pass);
+        // Immediate repeat in the same channel is dropped.
+        assert_eq!(p.on_event(&mut NoHost, &typing("1")), Verdict::Drop);
+        // A different channel is tracked independently.
+        assert_eq!(p.on_event(&mut NoHost, &typing("2")), Verdict::Pass);
+        // Non-typing traffic untouched.
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "hi"})),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        assert_eq!(p.manifest().id, "typing-tweaks");
     }
 
     #[test]
