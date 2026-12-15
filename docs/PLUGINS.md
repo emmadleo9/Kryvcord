@@ -34,7 +34,7 @@ without the explicit per-plugin opt-in
 | QuickReply | — | Impossible (network) | Needs a composer keybind hook; no GPUI composer locator exists yet. |
 | QuickMention | — | Impossible (network) | Needs composer mention insertion; UI-layer blocked. |
 | RelationshipNotifier | `relationship-notifier` | Done | Notifies on friend presence/status changes via gateway events. |
-| GameActivityToggle | `game-activity-toggle` | Planned | Strips `activities` from outgoing presence updates. |
+| GameActivityToggle | `game-activity-toggle` | Done | Strips `activities` from outgoing presence updates. |
 | Unindent | `unindent` | Planned | Removes leading indentation from outgoing message lines. |
 | FakeNitro | — | Impossible (network) | Emoji/sticker substitution is client-side rendering; needs composer/emoji-picker UI hooks. |
 | PermissionsViewer | — | Impossible (network) | Renders channel permission matrices in the client UI; needs a GPUI surface. |
