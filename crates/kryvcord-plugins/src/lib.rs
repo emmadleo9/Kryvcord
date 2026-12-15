@@ -11,6 +11,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(NoTelemetry));
     registry.register(Box::new(ClearUrls));
     registry.register(Box::new(SilentTyping));
+    registry.register(Box::new(SilentMessageToggle));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -243,6 +244,68 @@ impl Plugin for SilentTyping {
 }
 
 // ---------------------------------------------------------------------------
+// Silent Message Toggle — mark outgoing messages silent (no ping sound /
+// notification) via the SUPPRESS_NOTIFICATIONS message flag.
+// Setting: `silent` (bool, default true).
+// ---------------------------------------------------------------------------
+
+/// Discord message flag: suppress notifications for this message.
+const FLAG_SUPPRESS_NOTIFICATIONS: u64 = 1 << 12;
+
+pub struct SilentMessageToggle;
+
+impl Plugin for SilentMessageToggle {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "silent-message-toggle",
+                "Silent Message Toggle",
+                "Sends outgoing messages silently (SUPPRESS_NOTIFICATIONS flag; setting: silent, default true). Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest {
+            method, url, body, ..
+        } = event
+        else {
+            return Verdict::Pass;
+        };
+        if !method.eq_ignore_ascii_case("POST") {
+            return Verdict::Pass;
+        }
+        let (_, path) = split_url(url);
+        let path = path.split('?').next().unwrap_or(&path);
+        // POST /channels/{id}/messages
+        let is_message_create =
+            path.starts_with("/api/") && path.contains("/channels/") && path.ends_with("/messages");
+        if !is_message_create {
+            return Verdict::Pass;
+        }
+        let silent = host
+            .setting("silent")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !silent {
+            return Verdict::Pass;
+        }
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let flags = body.get("flags").and_then(|f| f.as_u64()).unwrap_or(0);
+        if flags & FLAG_SUPPRESS_NOTIFICATIONS != 0 {
+            return Verdict::Pass; // already silent
+        }
+        let mut changed = body.clone();
+        changed["flags"] = Value::from(flags | FLAG_SUPPRESS_NOTIFICATIONS);
+        Verdict::Changed(changed)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -415,6 +478,69 @@ mod tests {
             body: None,
         };
         assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Drop);
+    }
+
+    struct BoolSettingHost(bool);
+    impl Host for BoolSettingHost {
+        fn setting(&self, _k: &str) -> Option<Value> {
+            Some(Value::Bool(self.0))
+        }
+        fn kv_get(&self, _k: &str) -> Option<Value> {
+            None
+        }
+        fn kv_set(&mut self, _k: &str, _v: Value) {}
+        fn notify(&mut self, _t: &str, _b: &str) {}
+        fn log(&mut self, _m: &str) {}
+    }
+
+    #[test]
+    fn silent_message_toggle_sets_suppress_flag() {
+        let mut p = SilentMessageToggle;
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/123/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "hi"})),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(v) => {
+                assert_eq!(v["flags"], json!(FLAG_SUPPRESS_NOTIFICATIONS));
+                assert_eq!(v["content"], json!("hi"));
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Existing flags are preserved (bitwise OR, not replaced).
+        let ev2 = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/123/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "hi", "flags": 8192})),
+        };
+        match p.on_event(&mut NoHost, &ev2) {
+            Verdict::Changed(v) => {
+                assert_eq!(v["flags"], json!(8192 | FLAG_SUPPRESS_NOTIFICATIONS))
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Already silent: no redundant mutation.
+        let ev3 = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/123/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "hi", "flags": FLAG_SUPPRESS_NOTIFICATIONS})),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev3), Verdict::Pass);
+        // Setting off: pass through untouched.
+        assert_eq!(p.on_event(&mut BoolSettingHost(false), &ev), Verdict::Pass);
+        // Non-message endpoints untouched.
+        let ev4 = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/123/typing".into(),
+            headers: vec![],
+            body: Some(json!({})),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev4), Verdict::Pass);
+        assert_eq!(p.manifest().id, "silent-message-toggle");
     }
 
     #[test]
