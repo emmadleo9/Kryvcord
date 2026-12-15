@@ -854,7 +854,7 @@ async fn run() -> Result<(), String> {
         Some("doctor") => cmd_doctor(&args[1..]),
         Some("ca") => cmd_ca(),
         Some("plugins") => cmd_plugins(&args[1..]),
-        Some("themes") => cmd_themes(&args[1..]),
+        Some("themes") | Some("theme") => cmd_themes(&args[1..]),
         Some("import-vencord") => cmd_import_vencord(&args[1..]),
         Some("probe") => cmd_probe(&args[1..]),
         Some("proxy") => cmd_proxy(&args[1..]).await,
