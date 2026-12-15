@@ -15,9 +15,8 @@ Chromium, and no webpack bundle to patch. > **⚠️ MITM proxy is DISABLED by d
 > no CA, installs/trusts no certificate, terminates no TLS, and never
 > injects `--proxy-server` into a launch. Enabling it terminates TLS for
 > Discord domains with a local CA installed in the Windows user Root
-> store and sends decrypted traffic (including credential-bearing
-> headers/frames — stripping those for the plugin API is an open blocker)
-> through every plugin. Do not enable it for v0.1. See the
+> store and sends decrypted traffic (credentials are stripped/redacted
+> before plugins see any event) through every plugin. Do not enable it for v0.1. See the
 > `kryvcord-proxy` crate docs for the full risk list.
 >
 > Kryvcord works in two layers:

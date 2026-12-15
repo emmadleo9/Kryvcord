@@ -4,11 +4,11 @@
 > It is behind the off-by-default `mitm-experimental` feature. Default
 > builds generate no CA, trust no certificate, and inject no
 > `--proxy-server`. Risks of enabling it (local CA key in the Windows
-> user Root store can impersonate Discord domains; decrypted traffic —
-> including credential-bearing headers/gateway frames not yet stripped
-> for the plugin API — flows through every plugin) are documented in
-> `crates/kryvcord-proxy/src/lib.rs`. Credential stripping is a blocker
-> before this feature may be enabled again.
+> user Root store can impersonate Discord domains; decrypted traffic
+> flows through every plugin — credentials are stripped/redacted
+> before plugins see any event, but decrypted bytes still transit the
+> proxy process) are documented in
+> `crates/kryvcord-proxy/src/lib.rs`. MITM stays off by default.
 
 ## Why Vencord's approach cannot work on Phoenix
 
@@ -406,7 +406,7 @@ lands only behind a proven per-build hook, fail-soft:
 | CSS themes (BetterDiscord `.theme.css`) | Incompatible (no CSS/DOM). JSON palette loader done; custom themes apply live on the pinned build via the calibrated mana registry mutation (default-on, opt-out env) | Config done; **live apply verified (pinned build)** |
 | In-client settings UI for plugins | GPUI settings-page hook per pinned build | Blocked |
 | Built-in plugins (privacy/UI/message features) | Port concepts one at a time as Rust built-ins where local-only and rule-compliant (no self-bot, no token exposure) | 5 engine-only built-ins; rest blocked on hooks |
-| Network features (e.g. FakeNitro-style) | Excluded while MITM is gated: needs traffic rewriting + credential-bearing frames stripped for plugins first | **Blocked / gated** |
+| Network features (e.g. FakeNitro-style) | Excluded while MITM is gated: needs traffic rewriting; credential stripping for plugins done (`Event::sanitized`, registry re-sanitizes), MITM itself stays gated | **Blocked / gated** |
 | Updater, devtools, experiments | Ship later phases for Kryvcord artifacts only; never patch Phoenix files on disk | Not started |
 
 ### Plugin model

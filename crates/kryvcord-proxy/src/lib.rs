@@ -17,12 +17,15 @@
 //!   effectively a password for those domains. On Windows the key file
 //!   gets no ACL hardening beyond default user-profile permissions.
 //! - Decrypted REST/Gateway traffic passes through the plugin API
-//!   (`kryvcord-api::Event`). `RestRequest.headers` currently carries ALL
-//!   request headers (including `Authorization`) to plugins, and gateway
-//!   frames can carry credential-bearing fields (e.g. Identify `token`).
-//!   Credential stripping/redaction for the plugin API is a BLOCKER that
-//!   must be done before this feature is ever enabled; do not enable it
-//!   for v0.1.
+//!   (`kryvcord-api::Event`), but plugins never see credentials: every
+//!   event is sanitized before dispatch (`Event::sanitized` — sensitive
+//!   headers incl. `Authorization` and values under sensitive JSON keys
+//!   such as Identify `token` are replaced with `[redacted]`), and
+//!   `Registry::dispatch` re-sanitizes as defense in depth. Upstream
+//!   forwarding still uses the original bytes on `Pass`. This removes
+//!   the plugin-API credential leak; it does not remove the MITM risks
+//!   above (decrypted traffic still transits this process), so the
+//!   feature stays off by default and out of v0.1.
 //! - Intercepted traffic is observable/modifiable by every loaded plugin.
 //!   Built-ins only today; there is no sandbox.
 
