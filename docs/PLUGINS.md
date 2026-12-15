@@ -25,7 +25,7 @@ without the explicit per-plugin opt-in
 |---|---|---|---|
 | NoTrack | `no-telemetry` | Done | Answers analytics/science endpoints locally with 204. |
 | SilentTyping | `silent-typing` | Done | Drops outgoing `POST .../typing`. |
-| SilentMessageToggle | `silent-message-toggle` | Planned | Sets SUPPRESS_NOTIFICATIONS flag on outgoing messages. |
+| SilentMessageToggle | `silent-message-toggle` | Done | Sets SUPPRESS_NOTIFICATIONS flag on outgoing messages (setting: silent). |
 | MessageLogger | `message-logger` | Planned | Stores deleted/edited messages locally (plugin KV + notify); red-tint rendering needs UI layer. |
 | ClearURLs | `clear-urls` | Done | Strips tracking query params from message links. |
 | TextReplace | `text-replace` | Done | User find/replace rules on outgoing message text. |
