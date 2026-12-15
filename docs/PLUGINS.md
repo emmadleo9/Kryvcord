@@ -29,7 +29,7 @@ without the explicit per-plugin opt-in
 | MessageLogger | `message-logger` | Partial | Stores deleted/edited messages locally (plugin KV + notify), oldest-evicted cap; red-tint in-place rendering needs UI layer. |
 | ClearURLs | `clear-urls` | Done | Strips tracking query params from message links. |
 | TextReplace | `text-replace` | Done | User find/replace rules on outgoing message text. |
-| NoReplyMention | `no-reply-mention` | Planned | Sets `allowed_mentions.replied_user=false` on outgoing replies. |
+| NoReplyMention | `no-reply-mention` | Done | Sets `allowed_mentions.replied_user=false` on outgoing replies. |
 | ReplyTimestamp | `reply-timestamp` | Planned | Annotates replies with a timestamp subtext locally. |
 | QuickReply | — | Impossible (network) | Needs a composer keybind hook; no GPUI composer locator exists yet. |
 | QuickMention | — | Impossible (network) | Needs composer mention insertion; UI-layer blocked. |
