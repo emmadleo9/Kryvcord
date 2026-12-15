@@ -20,27 +20,34 @@ fn print_help() {
 \n\
 USAGE:\n\
   kryvcord doctor\n\
-      Check Phoenix install, CA status, and build artifacts.\n\
+    Check Phoenix install, CA status, and build artifacts.\n\
   kryvcord ca\n\
-      [mitm-experimental only, OFF by default] Generate/load the per-install local CA.\n\
+    [mitm-experimental only, OFF by default] Generate/load the per-install local CA.\n\
   kryvcord plugins [list|enable <id>|disable <id>]\n\
-      List built-in plugins or toggle them (persisted in config.json).\n\
-  kryvcord themes [list|show <name>|set <name>|clear]\n\
-      List/show/select local themes (JSON files in <config dir>/themes).\n\
-      v0.1 stores the selection locally only: applying a theme to the\n\
-      Phoenix UI is blocked pending a per-build GPUI locator.\n\
+    List built-in plugins or toggle them (persisted in config.json).\n\
+  kryvcord themes [list|show <name>|set <name>|clear|import <.theme.css>]\n\
+    List/show/select local themes (JSON files in <config dir>/themes).\n\
+    v0.1 stores the selection locally only: applying a theme to the\n\
+    Phoenix UI is blocked pending a per-build GPUI locator.\n\
+    `import` parses a Vencord .theme.css into Kryvcord JSON (mana format).\n\
   kryvcord probe [--exe <path>]\n\
-      Read-only locator spike: scan a Phoenix binary for structural\n\
-      theme anchors (.rdata strings) and rip-relative LEA code xrefs.\n\
-      External analysis only; never runs inside Phoenix.\n\
+    Read-only locator spike: scan a Phoenix binary for structural\n\
+    theme anchors (.rdata strings) and rip-relative LEA code xrefs.\n\
+    External analysis only; never runs inside Phoenix.\n\
   kryvcord proxy [--port 18080]\n\
-      [mitm-experimental only, OFF by default] Run the MITM proxy only.\n\
+    [mitm-experimental only, OFF by default] Run the MITM proxy only.\n\
   kryvcord launch [--exe <path>] [--dll <path>] [--port 18080] [--no-proxy] [--no-loader] [-- <discord args>]\n\
-      Launch official Phoenix. Proxy/--proxy-server injection only in builds\n\
-      made with --features mitm-experimental (off by default, not in v0.1).\n\
+    Launch official Phoenix. Proxy/--proxy-server injection only in builds\n\
+    made with --features mitm-experimental (off by default, not in v0.1).\n\
+  kryvcord import-vencord [--path <settings.json>]\n\
+    Import Vencord/Vesktop/Equicord settings.json: map plugin enables\n\
+    1:1 to Kryvcord built-ins and persist to config.json.\n\
+\n\
+Registry commands (doctor/plugins/themes/import-vencord/proxy/launch) accept\n\
+--config <dir> to use a custom config directory instead of the default.\n\
 \n\
 Requires a legitimate Phoenix install (Discord Settings → Phoenix, Nitro\n\
-Early Access or free rollout). Kryvcord never patches Discord files.\n"
+Early Access or free rollout). Kryvcord never patches Discord files."
     );
 }
 
@@ -48,17 +55,34 @@ fn config_path() -> PathBuf {
     config_dir().join("config.json")
 }
 
-fn load_registry() -> Registry {
-    let mut registry = Registry::load(&config_path());
+fn config_path_for(args: &[String]) -> PathBuf {
+    if let Some(custom) = flag_value(args, "--config") {
+        let candidate = PathBuf::from(custom).join("config.json");
+        let default = config_path();
+        if candidate != default {
+            eprintln!(
+                "[kryvcord] warning: using custom config path: {} (default: {})",
+                candidate.display(),
+                default.display()
+            );
+        }
+        candidate
+    } else {
+        config_path()
+    }
+}
+
+fn load_registry(args: &[String]) -> Registry {
+    let mut registry = Registry::load(&config_path_for(args));
     kryvcord_plugins::register_builtins(&mut registry);
     registry
 }
 
-fn save_registry(registry: &Registry) -> Result<(), String> {
+fn save_registry(registry: &Registry, args: &[String]) -> Result<(), String> {
     registry
         .config()
-        .save(&config_path())
-        .map_err(|e| format!("saving {}: {e}", config_path().display()))
+        .save(&config_path_for(args))
+        .map_err(|e| format!("saving {}: {e}", config_path_for(args).display()))
 }
 
 fn sha256_hex_of_file(path: &Path) -> Option<String> {
@@ -189,14 +213,14 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_doctor() -> Result<(), String> {
+fn cmd_doctor(args: &[String]) -> Result<(), String> {
     println!("kryvcord {VERSION}");
     let dir = config_dir();
     println!("config dir : {}", dir.display());
     println!(
         "config file: {} {}",
-        config_path().display(),
-        if config_path().exists() {
+        config_path_for(args).display(),
+        if config_path_for(args).exists() {
             "(exists)"
         } else {
             "(defaults)"
@@ -274,7 +298,7 @@ fn cmd_doctor() -> Result<(), String> {
     }
 
     println!("\nPlugins:");
-    let registry = load_registry();
+    let registry = load_registry(args);
     for manifest in registry.manifests() {
         let enabled = registry.is_enabled(&manifest.id).unwrap_or(false);
         println!(
@@ -319,7 +343,7 @@ fn cmd_ca() -> Result<(), String> {
 }
 
 fn cmd_plugins(args: &[String]) -> Result<(), String> {
-    let mut registry = load_registry();
+    let mut registry = load_registry(args);
     match args.first().map(|s| s.as_str()) {
         None | Some("list") => {
             for manifest in registry.manifests() {
@@ -347,7 +371,7 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
                 .ok_or_else(|| "usage: kryvcord plugins enable|disable <id>".to_string())?;
             let enable = args[0] == "enable";
             if registry.set_enabled(id, enable) {
-                save_registry(&registry)?;
+                save_registry(&registry, args)?;
                 println!(
                     "plugin {id} {}",
                     if enable { "enabled" } else { "disabled" }
@@ -358,8 +382,129 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
             }
         }
         Some(other) => Err(format!(
-            "unknown plugins subcommand: {other} (try list|enable|disable)"
+            "unknown plugins subcommand: {other} (try list|enable <id>|disable <id>)"
         )),
+    }
+}
+
+fn find_vencord_settings() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let base = PathBuf::from(appdata);
+        candidates.push(base.join("vencord").join("settings.json"));
+        candidates.push(base.join("Vesktop").join("settings.json"));
+        candidates.push(base.join("Equicord").join("settings.json"));
+    }
+    candidates.into_iter().filter(|p| p.exists()).collect()
+}
+
+fn cmd_import_vencord(args: &[String]) -> Result<(), String> {
+    let explicit_path = flag_value(args, "--path");
+    let mut settings_paths = Vec::new();
+    if let Some(p) = explicit_path {
+        let path = PathBuf::from(p);
+        if !path.exists() {
+            return Err(format!("settings file not found: {}", path.display()));
+        }
+        settings_paths.push(path);
+    } else {
+        settings_paths = find_vencord_settings();
+        if settings_paths.is_empty() {
+            return Err(
+                "no Vencord/Vesktop/Equicord settings.json found. Pass --path <file> or ensure one is installed."
+                    .to_string(),
+            );
+        }
+        println!("found settings files:");
+        for p in &settings_paths {
+            println!("  {}", p.display());
+        }
+    }
+
+    let mut registry = load_registry(args);
+    let mut imported = 0;
+    let mut skipped = 0;
+
+    for path in &settings_paths {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let value: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("parsing {}: {e}", path.display()))?;
+
+        // Vencord settings format: { "plugins": { "plugin-id": true/false, ... }, "settings": { ... } }
+        // Vesktop/Equicord may have slightly different structures.
+        let plugins_obj = value.get("plugins").and_then(|v| v.as_object());
+        let settings_obj = value.get("settings").and_then(|v| v.as_object());
+
+        if let Some(plugins) = plugins_obj {
+            for (vencord_id, enabled_val) in plugins {
+                let enabled = enabled_val.as_bool().unwrap_or(false);
+                if let Some(kryvcord_id) = map_vencord_plugin(vencord_id) {
+                    if registry.set_enabled(&kryvcord_id, enabled) {
+                        println!(
+                            "  {} -> {} ({})",
+                            vencord_id,
+                            kryvcord_id,
+                            if enabled { "enabled" } else { "disabled" }
+                        );
+                        imported += 1;
+                    } else {
+                        println!(
+                            "  {} -> {} (unknown Kryvcord plugin, skipped)",
+                            vencord_id, kryvcord_id
+                        );
+                        skipped += 1;
+                    }
+                } else {
+                    println!("  {} (no Kryvcord equivalent, skipped)", vencord_id);
+                    skipped += 1;
+                }
+            }
+        }
+
+        if let Some(settings) = settings_obj {
+            for (plugin_id, plugin_settings) in settings {
+                if let Some(kryvcord_id) = map_vencord_plugin(plugin_id) {
+                    if let Some(obj) = plugin_settings.as_object() {
+                        for (key, val) in obj {
+                            registry
+                                .config_mut()
+                                .settings
+                                .entry(kryvcord_id.clone())
+                                .or_default()
+                                .insert(key.clone(), val.clone());
+                        }
+                        println!(
+                            "  imported settings for {} ({} keys)",
+                            kryvcord_id,
+                            obj.len()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    save_registry(&registry, args)?;
+    println!(
+        "\nimport complete: {} plugins mapped, {} skipped",
+        imported, skipped
+    );
+    Ok(())
+}
+
+fn map_vencord_plugin(vencord_id: &str) -> Option<String> {
+    // Map Vencord plugin IDs to Kryvcord built-in IDs.
+    // Vencord uses kebab-case; our built-ins use kebab-case too.
+    match vencord_id {
+        "notrack" | "no-track" | "no_telemetry" => Some("no-telemetry".to_string()),
+        "clearurls" | "clear-urls" => Some("clear-urls".to_string()),
+        "silenttyping" | "silent-typing" => Some("silent-typing".to_string()),
+        "wordcount" | "word-count" => Some("word-count".to_string()),
+        "textreplace" | "text-replace" => Some("text-replace".to_string()),
+        "fake-nitro" | "fakenitro" => None, // Not implemented in v0.1
+        "message-logger" | "messagelogger" => None, // Not implemented in v0.1
+        _ => None,
     }
 }
 
@@ -367,7 +512,7 @@ fn cmd_themes(args: &[String]) -> Result<(), String> {
     use kryvcord_core::theme;
 
     let dir = theme::themes_dir();
-    let mut registry = load_registry();
+    let mut registry = load_registry(args);
     let active = registry.config().theme.clone();
     match args.first().map(|s| s.as_str()) {
         None | Some("list") => {
@@ -433,10 +578,10 @@ fn cmd_themes(args: &[String]) -> Result<(), String> {
             match theme::find_theme(&dir, name)? {
                 Some(_) => {
                     registry.config_mut().theme = Some(name.clone());
-                    save_registry(&registry)?;
+                    save_registry(&registry, args)?;
                     println!(
                         "theme {name} selected (saved to {})",
-                        config_path().display()
+                        config_path_for(args).display()
                     );
                     println!("note: not applied to Phoenix yet — needs a GPUI locator for your build (blocked in v0.1)");
                     Ok(())
@@ -446,14 +591,82 @@ fn cmd_themes(args: &[String]) -> Result<(), String> {
         }
         Some("clear") => {
             registry.config_mut().theme = None;
-            save_registry(&registry)?;
+            save_registry(&registry, args)?;
             println!("theme selection cleared");
             Ok(())
         }
+        Some("import") => {
+            let css_path = args
+                .get(1)
+                .ok_or_else(|| "usage: kryvcord themes import <.theme.css>".to_string())?;
+            cmd_theme_import(css_path)
+        }
         Some(other) => Err(format!(
-            "unknown themes subcommand: {other} (try list|show|set|clear)"
+            "unknown themes subcommand: {other} (try list|show|set|clear|import)"
         )),
     }
+}
+
+fn cmd_theme_import(css_path: &str) -> Result<(), String> {
+    use kryvcord_core::theme;
+
+    let path = PathBuf::from(css_path);
+    if !path.is_file() {
+        return Err(format!("theme file not found: {}", path.display()));
+    }
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("css"))
+    {
+        return Err(format!(
+            "theme import expects a .theme.css file, got: {}",
+            path.display()
+        ));
+    }
+
+    let css =
+        std::fs::read_to_string(&path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+
+    // Fallback display name from the file stem ("foo.theme.css" -> "foo");
+    // an `@name` meta tag inside the file takes precedence (see core).
+    let mut fallback = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("imported")
+        .to_string();
+    if let Some(stem) = fallback
+        .to_ascii_lowercase()
+        .ends_with(".theme")
+        .then(|| fallback[..fallback.len() - ".theme".len()].to_string())
+    {
+        fallback = stem;
+    }
+
+    let theme = theme::parse_css_theme(&css, &fallback)?;
+    let out_dir = theme::themes_dir();
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("creating themes dir {}: {e}", out_dir.display()))?;
+    let out_path = out_dir.join(format!("{}.json", theme.effective_id()));
+    let overwritten = out_path.exists();
+    let json = serde_json::to_string_pretty(&theme).map_err(|e| e.to_string())?;
+    std::fs::write(&out_path, json).map_err(|e| format!("writing {}: {e}", out_path.display()))?;
+
+    println!(
+        "imported theme '{}' (id {}, {} colors) -> {}{}",
+        theme.name,
+        theme.effective_id(),
+        theme.colors.len(),
+        out_path.display(),
+        if overwritten { " (overwritten)" } else { "" }
+    );
+    println!(
+        "run `kryvcord themes set {}` to select it",
+        theme.effective_id()
+    );
+    println!(
+        "note: not applied to Phoenix yet — needs a GPUI locator for your build (blocked in v0.1)"
+    );
+    Ok(())
 }
 
 #[cfg(feature = "mitm-experimental")]
@@ -485,7 +698,7 @@ async fn cmd_proxy(args: &[String]) -> Result<(), String> {
     #[cfg(feature = "mitm-experimental")]
     {
         let port = parse_port(args)?;
-        let registry = Arc::new(Mutex::new(load_registry()));
+        let registry = Arc::new(Mutex::new(load_registry(args)));
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
         println!("proxy on http://{addr} — point Phoenix at it with --proxy-server=http://{addr}");
         let dir = config_dir();
@@ -539,7 +752,7 @@ async fn cmd_launch(args: &[String]) -> Result<(), String> {
     #[cfg(feature = "mitm-experimental")]
     if !no_proxy {
         let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-        let registry = Arc::new(Mutex::new(load_registry()));
+        let registry = Arc::new(Mutex::new(load_registry(flag_args)));
         let dir = config_dir();
         proxy_handle = Some(tokio::spawn(async move {
             let _ = kryvcord_proxy::run(addr, registry, &dir).await;
@@ -610,10 +823,11 @@ async fn run() -> Result<(), String> {
             print_help();
             Ok(())
         }
-        Some("doctor") => cmd_doctor(),
+        Some("doctor") => cmd_doctor(&args[1..]),
         Some("ca") => cmd_ca(),
         Some("plugins") => cmd_plugins(&args[1..]),
         Some("themes") => cmd_themes(&args[1..]),
+        Some("import-vencord") => cmd_import_vencord(&args[1..]),
         Some("probe") => cmd_probe(&args[1..]),
         Some("proxy") => cmd_proxy(&args[1..]).await,
         Some("launch") => cmd_launch(&args[1..]).await,

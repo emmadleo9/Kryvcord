@@ -380,6 +380,233 @@ pub fn find_theme(dir: &Path, name: &str) -> Result<Option<Theme>, String> {
     Ok(None)
 }
 
+/// Parse a BetterDiscord/Vencord `.theme.css` file into a Kryvcord theme.
+///
+/// v0.1 scope (deliberately narrow, fail-loud): only `--var: <color>`
+/// declarations inside `:root` / `.theme-dark` blocks become colors
+/// (`.theme-light` is used only when neither of those yields any).
+/// Accepted values: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(r,g,b)` and
+/// `rgba(r,g,b,a)` with integer components. Everything else (urls,
+/// `var()` references, gradients, non-color vars, all non-variable CSS
+/// rules) is skipped — Phoenix has no CSS engine to apply it with.
+///
+/// The display name comes from the BetterDiscord meta comment
+/// (`@name …`) when present, else `fallback_name` (usually the file
+/// stem). The id is a slug of the display name. `mode` is `"dark"` when
+/// a `.theme-dark` block exists, `"light"` for `.theme-light`-only
+/// files, otherwise absent.
+pub fn parse_css_theme(css: &str, fallback_name: &str) -> Result<Theme, String> {
+    let display_name = css_meta_name(css).unwrap_or_else(|| fallback_name.trim().to_string());
+    if display_name.is_empty() {
+        return Err("theme has no name (@name meta tag or file name)".to_string());
+    }
+    let clean = strip_css_comments(css);
+    let mut colors: BTreeMap<String, String> = BTreeMap::new();
+    let mut light_colors: BTreeMap<String, String> = BTreeMap::new();
+    let mut saw_dark = false;
+    let mut saw_light = false;
+    for (selector, body) in css_blocks(&clean) {
+        let selector = selector.to_ascii_lowercase();
+        let is_root = selector.contains(":root");
+        let is_dark = selector.contains(".theme-dark");
+        let is_light = selector.contains(".theme-light");
+        saw_dark |= is_dark;
+        saw_light |= is_light;
+        if is_light && !is_dark && !is_root {
+            collect_css_vars(body, &mut light_colors);
+        } else if is_root || is_dark {
+            collect_css_vars(body, &mut colors);
+        }
+    }
+    if colors.is_empty() {
+        colors = light_colors;
+    }
+    if colors.is_empty() {
+        return Err(
+            "no color variables found (expected `--name: #rrggbb` inside :root or .theme-dark)"
+                .to_string(),
+        );
+    }
+    let mode = if saw_dark {
+        Some("dark".to_string())
+    } else if saw_light {
+        Some("light".to_string())
+    } else {
+        None
+    };
+    let theme = Theme {
+        name: display_name.clone(),
+        id: Some(slugify_theme_id(&display_name)),
+        base: None,
+        mode,
+        colors,
+        shadows: BTreeMap::new(),
+        high_contrast: BTreeMap::new(),
+    };
+    theme.validate()?;
+    Ok(theme)
+}
+
+fn css_meta_name(css: &str) -> Option<String> {
+    for line in css.lines() {
+        let line = line
+            .trim()
+            .trim_start_matches('/')
+            .trim_start_matches('*')
+            .trim();
+        let mut parts = line.splitn(2, char::is_whitespace);
+        if parts.next() == Some("@name") {
+            if let Some(rest) = parts.next() {
+                let name = rest.trim().trim_end_matches("*/").trim().to_string();
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn slugify_theme_id(display_name: &str) -> String {
+    let mut slug: String = display_name
+        .chars()
+        .map(|c| {
+            let c = c.to_ascii_lowercase();
+            if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    while slug.starts_with('-') {
+        slug.remove(0);
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug.truncate(64);
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "theme".to_string()
+    } else if !slug.as_bytes()[0].is_ascii_lowercase() {
+        format!("theme-{slug}")
+    } else {
+        slug
+    }
+}
+
+fn strip_css_comments(css: &str) -> String {
+    let mut out = String::with_capacity(css.len());
+    let mut chars = css.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut prev = '\0';
+            for c2 in chars.by_ref() {
+                if prev == '*' && c2 == '/' {
+                    break;
+                }
+                prev = c2;
+            }
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `(selector, body)` for each top-level `selector { body }` block.
+/// Bodies are not expected to nest (true for variable blocks).
+fn css_blocks(css: &str) -> Vec<(&str, &str)> {
+    let mut blocks = Vec::new();
+    let mut rest = css;
+    while let Some(open) = rest.find('{') {
+        let selector = rest[..open].trim();
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            break;
+        };
+        blocks.push((selector, &after[..close]));
+        rest = &after[close + 1..];
+    }
+    blocks
+}
+
+fn collect_css_vars(body: &str, colors: &mut BTreeMap<String, String>) {
+    for declaration in body.split(';') {
+        let Some((key, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        let Some(key) = key.trim().strip_prefix("--") else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        if !is_valid_color_key(&key) {
+            continue;
+        }
+        if let Some(hex) = parse_css_color(value.trim()) {
+            colors.insert(key, hex);
+        }
+    }
+}
+
+fn parse_css_color(value: &str) -> Option<String> {
+    let value = value.trim();
+    if let Some(hex) = value.strip_prefix('#') {
+        let hex = hex.trim();
+        if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        return match hex.len() {
+            3 => {
+                let hex = hex.to_ascii_lowercase();
+                Some(format!(
+                    "#{}{}{}",
+                    hex[0..1].repeat(2),
+                    hex[1..2].repeat(2),
+                    hex[2..3].repeat(2)
+                ))
+            }
+            6 | 8 => Some(format!("#{hex}").to_ascii_lowercase()),
+            _ => None,
+        };
+    }
+    let lower = value.to_ascii_lowercase();
+    let inner = lower
+        .strip_prefix("rgba(")
+        .or_else(|| lower.strip_prefix("rgb("))?
+        .trim_end_matches(')');
+    let parts: Vec<&str> = inner.split(',').map(|p| p.trim()).collect();
+    if parts.len() != 3 && parts.len() != 4 {
+        return None;
+    }
+    let mut rgb = [0u8; 3];
+    for (i, part) in parts[..3].iter().enumerate() {
+        rgb[i] = part.parse::<u8>().ok()?;
+    }
+    let alpha = if parts.len() == 4 {
+        let a: f32 = parts[3].parse().ok()?;
+        if !(0.0..=1.0).contains(&a) {
+            return None;
+        }
+        (a * 255.0).round() as u8
+    } else {
+        255
+    };
+    if parts.len() == 4 {
+        Some(format!(
+            "#{:02x}{:02x}{:02x}{:02x}",
+            rgb[0], rgb[1], rgb[2], alpha
+        ))
+    } else {
+        Some(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +733,91 @@ mod tests {
         let back: crate::Config = serde_json::from_str(&text).unwrap();
         assert_eq!(back.theme.as_deref(), Some("midnight"));
         assert_eq!(json!({"theme": "midnight"})["theme"], "midnight");
+    }
+
+    #[test]
+    fn css_import_basic_root_and_meta_name() {
+        let css = r##"/**
+ * @name Midnight Custom
+ * @author someone
+ */
+@import url("https://example.com/x.css");
+:root {
+  --background-primary: #10131A;
+  --accent: #5865f2;
+  --bg-image: url(https://example.com/bg.png);
+  --text-normal: var(--accent);
+  --1bad: #ffffff;
+}
+body { background: url(https://example.com/bg.png); }
+"##;
+        let theme = parse_css_theme(css, "file-stem").unwrap();
+        assert_eq!(theme.name, "Midnight Custom");
+        assert_eq!(theme.effective_id(), "midnight-custom");
+        assert_eq!(theme.mode, None);
+        assert_eq!(theme.colors.len(), 2);
+        assert_eq!(
+            theme.colors.get("background-primary").map(String::as_str),
+            Some("#10131a")
+        );
+        assert_eq!(
+            theme.colors.get("accent").map(String::as_str),
+            Some("#5865f2")
+        );
+        theme.validate().unwrap();
+    }
+
+    #[test]
+    fn css_import_expands_hex_and_converts_rgb() {
+        let css = ".theme-dark { --short: #Ab3; --full: #AABBCCDD; --rgb: rgb(16, 19, 26); --rgba: rgba(88, 101, 242, 0.5); }";
+        let theme = parse_css_theme(css, "x").unwrap();
+        assert_eq!(theme.mode.as_deref(), Some("dark"));
+        assert_eq!(
+            theme.colors.get("short").map(String::as_str),
+            Some("#aabb33")
+        );
+        assert_eq!(
+            theme.colors.get("full").map(String::as_str),
+            Some("#aabbccdd")
+        );
+        assert_eq!(theme.colors.get("rgb").map(String::as_str), Some("#10131a"));
+        // 0.5 * 255 = 127.5 -> rounds to 128 (0x80).
+        assert_eq!(
+            theme.colors.get("rgba").map(String::as_str),
+            Some("#5865f280")
+        );
+    }
+
+    #[test]
+    fn css_import_dark_wins_over_light_and_light_is_fallback() {
+        let css = ":root { --a: #111111; } .theme-light { --a: #eeeeee; --b: #dddddd; } .theme-dark { --a: #222222; }";
+        let theme = parse_css_theme(css, "x").unwrap();
+        assert_eq!(theme.mode.as_deref(), Some("dark"));
+        assert_eq!(theme.colors.get("a").map(String::as_str), Some("#222222"));
+        assert!(!theme.colors.contains_key("b"));
+
+        let light_only = ".theme-light { --a: #eeeeee; }";
+        let theme = parse_css_theme(light_only, "x").unwrap();
+        assert_eq!(theme.mode.as_deref(), Some("light"));
+        assert_eq!(theme.colors.get("a").map(String::as_str), Some("#eeeeee"));
+    }
+
+    #[test]
+    fn css_import_no_colors_is_error() {
+        assert!(parse_css_theme("body { color: red; }", "x").is_err());
+        assert!(parse_css_theme(":root { --a: var(--b); --c: url(x.png); }", "x").is_err());
+        assert!(parse_css_theme("", "").is_err());
+    }
+
+    #[test]
+    fn css_import_slugifies_id() {
+        let css = "/** @name 9 Lives: Déjà Vu! */\n:root { --a: #000000; }";
+        let theme = parse_css_theme(css, "fallback").unwrap();
+        assert_eq!(theme.name, "9 Lives: Déjà Vu!");
+        assert!(theme.effective_id().starts_with("theme-9-lives"));
+        assert!(is_valid_theme_name(theme.effective_id()));
+        // Fallback name used when no @name meta tag.
+        let theme = parse_css_theme(":root { --a: #000000; }", "My Theme").unwrap();
+        assert_eq!(theme.effective_id(), "my-theme");
     }
 }
