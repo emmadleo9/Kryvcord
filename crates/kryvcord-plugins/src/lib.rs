@@ -19,6 +19,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(GameActivityToggle));
     registry.register(Box::new(Unindent));
     registry.register(Box::new(TypingTweaks::new()));
+    registry.register(Box::new(ViewRaw));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -777,6 +778,45 @@ impl Plugin for TypingTweaks {
             }
         }
         self.last_sent.insert(path.to_string(), now);
+        Verdict::Pass
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View Raw — log sanitized gateway payloads locally for debugging.
+// Plugins only ever see sanitized payloads, so credentials cannot leak
+// into the log. Setting: `maxChars` (default 2000, truncated).
+// ---------------------------------------------------------------------------
+
+pub struct ViewRaw;
+
+impl Plugin for ViewRaw {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "view-raw",
+                "View Raw",
+                "Logs sanitized gateway payloads locally (setting: maxChars, default 2000). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        let max = host
+            .setting("maxChars")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2000) as usize;
+        let mut text = payload.to_string();
+        if text.len() > max {
+            text.truncate(max);
+            text.push_str("…[truncated]");
+        }
+        host.log(&format!("raw {name}: {text}"));
         Verdict::Pass
     }
 }
