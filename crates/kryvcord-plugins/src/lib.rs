@@ -13,6 +13,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(SilentTyping));
     registry.register(Box::new(SilentMessageToggle));
     registry.register(Box::new(MessageLogger));
+    registry.register(Box::new(NoReplyMention));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
 }
@@ -444,6 +445,69 @@ fn evict_oldest(log: &mut serde_json::Map<String, Value>, host: &dyn Host) {
 }
 
 // ---------------------------------------------------------------------------
+// No Reply Mention — outgoing replies must not ping the replied-to author.
+// ---------------------------------------------------------------------------
+
+pub struct NoReplyMention;
+
+impl Plugin for NoReplyMention {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-reply-mention",
+                "No Reply Mention",
+                "Outgoing replies do not ping the original author (allowed_mentions.replied_user=false). Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest {
+            method, url, body, ..
+        } = event
+        else {
+            return Verdict::Pass;
+        };
+        if !method.eq_ignore_ascii_case("POST") {
+            return Verdict::Pass;
+        }
+        let (_, path) = split_url(url);
+        let path = path.split('?').next().unwrap_or(&path);
+        if !(path.contains("/channels/") && path.ends_with("/messages")) {
+            return Verdict::Pass;
+        }
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        if body.get("message_reference").is_none() {
+            return Verdict::Pass; // not a reply
+        }
+        if body
+            .pointer("/allowed_mentions/replied_user")
+            .and_then(|v| v.as_bool())
+            == Some(false)
+        {
+            return Verdict::Pass; // already suppressed
+        }
+        let mut changed = body.clone();
+        let mentions = changed
+            .get_mut("allowed_mentions")
+            .and_then(|m| m.as_object_mut());
+        match mentions {
+            Some(obj) => {
+                obj.insert("replied_user".to_string(), Value::Bool(false));
+            }
+            None => {
+                changed["allowed_mentions"] = serde_json::json!({"replied_user": false});
+            }
+        }
+        Verdict::Changed(changed)
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -772,6 +836,54 @@ mod tests {
         assert_eq!(logged.as_object().unwrap().len(), 2);
         assert!(logged.get("1").is_none(), "oldest evicted: {logged}");
         assert!(logged.get("3").is_some());
+    }
+
+    #[test]
+    fn no_reply_mention_suppresses_replied_user_ping() {
+        let mut p = NoReplyMention;
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({
+                "content": "sure",
+                "message_reference": {"message_id": "5", "channel_id": "1"}
+            })),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(v) => {
+                assert_eq!(v["allowed_mentions"]["replied_user"], json!(false));
+                assert_eq!(v["content"], json!("sure"));
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Existing allowed_mentions keys are preserved.
+        let ev2 = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({
+                "content": "x",
+                "message_reference": {"message_id": "5"},
+                "allowed_mentions": {"parse": ["users"]}
+            })),
+        };
+        match p.on_event(&mut NoHost, &ev2) {
+            Verdict::Changed(v) => {
+                assert_eq!(v["allowed_mentions"]["replied_user"], json!(false));
+                assert_eq!(v["allowed_mentions"]["parse"], json!(["users"]));
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Plain message (no reply reference): untouched.
+        let ev3 = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "plain"})),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev3), Verdict::Pass);
+        assert_eq!(p.manifest().id, "no-reply-mention");
     }
 
     #[test]
