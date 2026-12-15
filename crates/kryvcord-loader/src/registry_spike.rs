@@ -14,6 +14,7 @@
 //! 3. each returned pointer must equal the expected static address;
 //! 4. header string pointers must land inside the host image and pass
 //!    length/capacity sanity before any byte is read.
+//!
 //! By default nothing is written. Theme mutation (step 8) additionally
 //! requires self-calibration against the embedded mana JSON in the same
 //! image (token order + channel packing learned from entry 0), an
@@ -171,19 +172,16 @@ pub fn calibrate_perm(
     ordered_names: &[String],
     value_of: &dyn Fn(&str) -> Option<[u8; 4]>,
 ) -> Option<[usize; 4]> {
-    let check = runtime_colors
-        .len()
-        .min(ordered_names.len())
-        .min(8);
+    let check = runtime_colors.len().min(ordered_names.len()).min(8);
     if check < 4 {
         return None;
     }
     let expected: Vec<[u8; 4]> = (0..check)
         .map(|i| value_of(&ordered_names[i]))
         .collect::<Option<Vec<_>>>()?;
-    all_perms().into_iter().find(|&perm| {
-        (0..check).all(|i| pack_color(perm, expected[i]) == runtime_colors[i])
-    })
+    all_perms()
+        .into_iter()
+        .find(|&perm| (0..check).all(|i| pack_color(perm, expected[i]) == runtime_colors[i]))
 }
 
 /// Write theme overrides into a raw entry's inline color array.
@@ -232,7 +230,8 @@ pub fn scan_colors_objects(text: &str) -> Vec<Vec<(String, String)>> {
             match chars[i] {
                 b'"' => return Some((s, i + 1)),
                 b'\\' => {
-                    s.push(chars.get(i + 1)?.copied().unwrap_or(b'\\') as char);
+                    let nxt = *chars.get(i + 1)?;
+                    s.push(nxt as char);
                     i += 2;
                 }
                 c => {
@@ -248,7 +247,7 @@ pub fn scan_colors_objects(text: &str) -> Vec<Vec<(String, String)>> {
     let mut search = 0usize;
     while let Some(rel) = text[search..].find("\"colors\"") {
         let mut i = search + rel + "\"colors\"".len();
-        let mut next = |i: &mut usize| {
+        let next = |i: &mut usize| {
             while *i < bytes.len() && matches!(bytes[*i], b' ' | b'\t' | b'\n' | b'\r') {
                 *i += 1;
             }
@@ -547,22 +546,22 @@ mod runtime {
             ));
             return false;
         }
-        let theme = match kryvcord_core::theme::find_theme(
-            &kryvcord_core::theme::themes_dir(),
-            selected,
-        ) {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                log(&format!(
-                    "registry-spike: selected theme {selected:?} not found; refusing"
-                ));
-                return false;
-            }
-            Err(e) => {
-                log(&format!("registry-spike: theme load failed ({e}); refusing"));
-                return false;
-            }
-        };
+        let theme =
+            match kryvcord_core::theme::find_theme(&kryvcord_core::theme::themes_dir(), selected) {
+                Ok(Some(t)) => t,
+                Ok(None) => {
+                    log(&format!(
+                        "registry-spike: selected theme {selected:?} not found; refusing"
+                    ));
+                    return false;
+                }
+                Err(e) => {
+                    log(&format!(
+                        "registry-spike: theme load failed ({e}); refusing"
+                    ));
+                    return false;
+                }
+            };
         // Token order for this entry set: recompute from embedded JSON
         // (calibration already proved this order matches entry 0).
         let json = copy_bytes(
@@ -617,11 +616,7 @@ mod runtime {
                 continue;
             }
             unsafe {
-                std::ptr::copy_nonoverlapping(
-                    raw.as_ptr(),
-                    ptrs[idx] as *mut u8,
-                    raw.len(),
-                );
+                std::ptr::copy_nonoverlapping(raw.as_ptr(), ptrs[idx] as *mut u8, raw.len());
             }
             any = true;
             log(&format!(
@@ -629,7 +624,6 @@ mod runtime {
             ));
         }
         any
-    }
     }
 }
 
@@ -729,17 +723,20 @@ mod tests {
 
     #[test]
     fn hex_and_pack_roundtrip() {
-        assert_eq!(
-            parse_hex_rgba("#5865f2ff"),
-            Some([0x58, 0x65, 0xf2, 0xff])
-        );
+        assert_eq!(parse_hex_rgba("#5865f2ff"), Some([0x58, 0x65, 0xf2, 0xff]));
         assert_eq!(parse_hex_rgba("#5865f2"), Some([0x58, 0x65, 0xf2, 0xff]));
         assert_eq!(parse_hex_rgba("5865f2ff"), None);
         assert_eq!(parse_hex_rgba("#5865f"), None);
         assert_eq!(parse_hex_rgba("#zzzzzz"), None);
         // perm [3,0,1,2] packs A into the top byte (ARGB).
-        assert_eq!(pack_color([3, 0, 1, 2], [0x58, 0x65, 0xf2, 0xff]), 0xff58_65f2);
-        assert_eq!(pack_color([0, 1, 2, 3], [0x58, 0x65, 0xf2, 0xff]), 0x5865_f2ff);
+        assert_eq!(
+            pack_color([3, 0, 1, 2], [0x58, 0x65, 0xf2, 0xff]),
+            0xff58_65f2
+        );
+        assert_eq!(
+            pack_color([0, 1, 2, 3], [0x58, 0x65, 0xf2, 0xff]),
+            0x5865_f2ff
+        );
         assert_eq!(all_perms().len(), 24);
     }
 
@@ -758,11 +755,7 @@ mod tests {
             .iter()
             .map(|(_, v)| pack_color([3, 0, 1, 2], *v))
             .collect();
-        let value_of = |name: &str| {
-            vals.iter()
-                .find(|(n, _)| *n == name)
-                .map(|(_, v)| *v)
-        };
+        let value_of = |name: &str| vals.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
         assert_eq!(
             calibrate_perm(&runtime, &file_order, &value_of),
             Some([3, 0, 1, 2])
@@ -780,13 +773,17 @@ mod tests {
         let mut entry = synthetic_entry();
         let order: Vec<String> = ["t0", "t1", "t2"].iter().map(|s| s.to_string()).collect();
         let before = entry.clone();
-        let n = apply_theme(&mut entry, &PINNED_THEME_LAYOUT, &order, [0, 1, 2, 3], &|name| {
-            match name {
+        let n = apply_theme(
+            &mut entry,
+            &PINNED_THEME_LAYOUT,
+            &order,
+            [0, 1, 2, 3],
+            &|name| match name {
                 "t0" => parse_hex_rgba("#5865f2ff"),
                 "t2" => parse_hex_rgba("#000000"),
                 _ => None,
-            }
-        });
+            },
+        );
         assert_eq!(n, 2);
         // t0 at colors[0] offset 0x60, packed RGBA as-is.
         assert_eq!(u32_at(&entry, 0x60), 0x5865_f2ff);
@@ -801,7 +798,7 @@ mod tests {
 
     #[test]
     fn scan_colors_objects_file_order() {
-        let text = r#"{"name":"Mana","themes":[{"name":"Dark","colors":{"zeta":"#111111ff","alpha":"#22222280"},"shadows":{}},{"name":"Light","colors":{"alpha":"#333333ff"}}]}"#;
+        let text = r##"{"name":"Mana","themes":[{"name":"Dark","colors":{"zeta":"#111111ff","alpha":"#22222280"},"shadows":{}},{"name":"Light","colors":{"alpha":"#333333ff"}}]}"##;
         let objects = scan_colors_objects(text);
         assert_eq!(objects.len(), 2);
         assert_eq!(
@@ -816,7 +813,7 @@ mod tests {
             vec![("alpha".to_string(), "#333333ff".to_string())]
         );
         // The word colors inside a string value must not fake an object.
-        let tricky = r#"{"note":"colors are nice","themes":[{"colors":{"a":"#000000ff"}}]}"#;
+        let tricky = r##"{"note":"colors are nice","themes":[{"colors":{"a":"#000000ff"}}]}"##;
         let objs = scan_colors_objects(tricky);
         assert_eq!(objs.len(), 1);
         assert_eq!(objs[0][0].0, "a");

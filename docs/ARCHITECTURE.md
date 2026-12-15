@@ -265,6 +265,60 @@ root): `cargo build --release -p kryvcord-loader`, quit Discord fully,
 Not live-run during development because Discord was already running
 (single-instance: a second launch never reaches the injected process).
 
+Mutation spike step 8 (implemented, env-gated, not yet live-run):
+after the read-only snapshot, the spike **self-calibrates** — it reads
+the embedded mana JSON from the host image (`embedded_json_rva/len` in
+the pinned layout), takes entry 0's live colors, and tries both
+candidate token orders (file order, recovered by a raw-text scan since
+serde_json here has no `preserve_order`; alphabetical) × all 24 channel
+permutations until the leading 8 packed colors match exactly. Only a
+calibrated `(order, perm)` unlocks mutation. With
+`KRYVCORD_THEME_MUTATION=1`, a config-selected **custom** theme
+(`Config.theme` → `find_theme`, never a built-in mana id) is applied by
+name→index through the calibrated order/packing, into entries whose
+live mode string (header slot 3) matches the theme's `mode` (all
+entries when the theme has no mode); every write re-verifies the entry
+pointer against the expected static and is logged with the applied
+count. The mode-flag byte (`+0xC24`) is deliberately not touched yet.
+Unit tests cover hex parsing, packing/calibration (incl. the
+wrong-order negative), synthetic-entry application, and the JSON
+order scanner. Live verification still pending (Discord must be fully
+quit first): look for `calibrated order=… perm=…` in `loader.log`;
+with mutation enabled and a custom theme selected
+(`kryvcord themes set <name>` first), expect `entry N mutated: K
+colors from theme …` lines and a visibly recolored client.
+
+Settings-page step 9 findings (`PageContent` anchors, disassembly):
+all 17 LEA sites are GPUI entity/unwrap instantiations, not ad-hoc
+string uses — `call 0x9b8cef0` success paths pass the full type name
+`discord_desktop_user_settings::nav::settings::user::host::
+page_view::PageContent` with `r9=0x50`, and `call 0x113f4fa0`+`ud2`
+are the matching panic paths. `PageContent` is a GPUI
+`Entity<PageContent>` (type string at `0x11621480`); exactly three
+consecutive accessor functions touch it (`0x1c3c8f`, `0x1c3e6b`,
+`0x1c3f71`), reading entity slots at host-struct offsets `+0x290` /
+`+0x340` via the entity map (`0x9bdd880`, length arg `0x6f`). The
+settings page construction/render candidate is `0x230dd7..0x231946`
+(583 insns): GPUI render-shaped (shuffles stack args into
+`0x95b96f0`, builds the element tree through repeated `0x9c26b40`
+conversions, references `HostState` ×4 and
+`PageScroller(u32, u32)`), entered only through wrapper `0x3ae289`
+which supplies element-id `"user-settings"` (ptr+len 13) — itself
+called once from `0xf6f00` (nav/entry side). `PageScroller` appears
+in 5 functions (9 sites) around the same host code. Injection design
+(ranked): (1) hook/render-intercept at `0x230dd7` — append a Kryvcord
+page into the settings host's page list; needs the host state struct
+layout (page list Vec inside) and GPUI element construction through
+Phoenix's own builders; (2) swap the `Entity<PageContent>`'s inner
+view inside the accessor cluster — needs an `App` context (present as
+`rcx` there) and the `PageContent` struct layout. Both are deeper
+than the theme registry (GPUI entity/element construction from native
+code) and any hook is code-patching, so per the safety ordering they
+wait until the theme mutation spike (step 8) is live-verified; a
+read-only first spike would inline-hook wrapper `0x3ae289` to log
+settings opens. No settings hook is implemented; `hooks` stays
+fail-soft `Unsupported` for UI features other than the theme spike.
+
 ## Vencord parity targets (phased, one milestone at a time)
 
 Goal: cover what Vencord gives Electron Discord users, reimplemented
