@@ -369,8 +369,10 @@ impl Plugin for MessageLogger {
                                 .map(|arr| arr.push(old));
                         }
                         entry["content"] = new_content;
-                        entry["edited_timestamp"] =
-                            payload.get("edited_timestamp").cloned().unwrap_or(Value::Null);
+                        entry["edited_timestamp"] = payload
+                            .get("edited_timestamp")
+                            .cloned()
+                            .unwrap_or(Value::Null);
                     }
                     None => {
                         // Partial update for a message we never saw created;
@@ -406,10 +408,7 @@ impl Plugin for MessageLogger {
                         .get("author_name")
                         .and_then(|a| a.as_str())
                         .unwrap_or("unknown");
-                    host.notify(
-                        "Message deleted",
-                        &format!("{author}: {preview}"),
-                    );
+                    host.notify("Message deleted", &format!("{author}: {preview}"));
                 }
             }
             _ => return Verdict::Pass,
@@ -429,7 +428,10 @@ fn evict_oldest(log: &mut serde_json::Map<String, Value>, host: &dyn Host) {
         let oldest = log
             .iter()
             .min_by_key(|(_, e)| {
-                e.get("timestamp").and_then(|t| t.as_str()).unwrap_or("").to_string()
+                e.get("timestamp")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .to_string()
             })
             .map(|(k, _)| k.clone());
         match oldest {
@@ -629,6 +631,29 @@ mod tests {
         fn log(&mut self, _m: &str) {}
     }
 
+    /// Host with working KV store and captured notifications.
+    #[derive(Default)]
+    struct MapHost {
+        kv: std::collections::HashMap<String, Value>,
+        settings: std::collections::HashMap<String, Value>,
+        notifications: Vec<(String, String)>,
+    }
+    impl Host for MapHost {
+        fn setting(&self, k: &str) -> Option<Value> {
+            self.settings.get(k).cloned()
+        }
+        fn kv_get(&self, k: &str) -> Option<Value> {
+            self.kv.get(k).cloned()
+        }
+        fn kv_set(&mut self, k: &str, v: Value) {
+            self.kv.insert(k.to_string(), v);
+        }
+        fn notify(&mut self, t: &str, b: &str) {
+            self.notifications.push((t.into(), b.into()));
+        }
+        fn log(&mut self, _m: &str) {}
+    }
+
     #[test]
     fn silent_message_toggle_sets_suppress_flag() {
         let mut p = SilentMessageToggle;
@@ -677,6 +702,76 @@ mod tests {
         };
         assert_eq!(p.on_event(&mut NoHost, &ev4), Verdict::Pass);
         assert_eq!(p.manifest().id, "silent-message-toggle");
+    }
+
+    #[test]
+    fn message_logger_tracks_create_edit_delete_locally() {
+        let mut p = MessageLogger;
+        let mut host = MapHost::default();
+        let create = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "id": "100", "content": "hello", "channel_id": "7",
+                "timestamp": "2026-01-01T00:00:00.000000+00:00",
+                "author": {"id": "9", "username": "alice"}
+            }),
+        };
+        assert_eq!(p.on_event(&mut host, &create), Verdict::Pass);
+        let update = Event::GatewayDispatch {
+            name: "MESSAGE_UPDATE".into(),
+            payload: json!({
+                "id": "100", "content": "hello edited", "channel_id": "7",
+                "edited_timestamp": "2026-01-01T00:01:00.000000+00:00"
+            }),
+        };
+        assert_eq!(p.on_event(&mut host, &update), Verdict::Pass);
+        let logged = host.kv_get("messages").unwrap();
+        assert_eq!(logged["100"]["content"], json!("hello edited"));
+        assert_eq!(logged["100"]["edits"], json!(["hello"]));
+        assert_eq!(logged["100"]["deleted"], json!(false));
+
+        let delete = Event::GatewayDispatch {
+            name: "MESSAGE_DELETE".into(),
+            payload: json!({"id": "100", "channel_id": "7"}),
+        };
+        assert_eq!(p.on_event(&mut host, &delete), Verdict::Pass);
+        let logged = host.kv_get("messages").unwrap();
+        assert_eq!(logged["100"]["deleted"], json!(true));
+        assert_eq!(host.notifications.len(), 1);
+        assert_eq!(host.notifications[0].0, "Message deleted");
+        assert!(host.notifications[0].1.contains("alice: hello edited"));
+
+        // Deleting a message we never logged: no crash, no notification.
+        let ghost = Event::GatewayDispatch {
+            name: "MESSAGE_DELETE".into(),
+            payload: json!({"id": "999", "channel_id": "7"}),
+        };
+        assert_eq!(p.on_event(&mut host, &ghost), Verdict::Pass);
+        assert_eq!(host.notifications.len(), 1);
+        assert_eq!(p.manifest().id, "message-logger");
+    }
+
+    #[test]
+    fn message_logger_evicts_oldest_beyond_cap() {
+        let mut p = MessageLogger;
+        let mut host = MapHost::default();
+        host.settings.insert("maxStored".into(), json!(2));
+        for (id, ts) in [
+            ("1", "2026-01-01T00:00:00.000000+00:00"),
+            ("2", "2026-01-02T00:00:00.000000+00:00"),
+            ("3", "2026-01-03T00:00:00.000000+00:00"),
+        ] {
+            let ev = Event::GatewayDispatch {
+                name: "MESSAGE_CREATE".into(),
+                payload: json!({"id": id, "content": "x", "timestamp": ts,
+                                  "author": {"id": "9", "username": "a"}}),
+            };
+            p.on_event(&mut host, &ev);
+        }
+        let logged = host.kv_get("messages").unwrap();
+        assert_eq!(logged.as_object().unwrap().len(), 2);
+        assert!(logged.get("1").is_none(), "oldest evicted: {logged}");
+        assert!(logged.get("3").is_some());
     }
 
     #[test]
