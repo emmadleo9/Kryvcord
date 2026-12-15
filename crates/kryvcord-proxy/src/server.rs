@@ -1134,3 +1134,310 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod mitm_verification_tests {
+    use super::*;
+    use kryvcord_api::{Event, Host, Manifest, Permission, Plugin, Verdict};
+    use kryvcord_core::Registry;
+    use serde_json::json;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    struct SpyPlugin {
+        seen_events: Arc<StdMutex<Vec<Event>>>,
+    }
+
+    impl SpyPlugin {
+        fn new(seen_events: Arc<StdMutex<Vec<Event>>>) -> Self {
+            Self { seen_events }
+        }
+    }
+
+    impl Plugin for SpyPlugin {
+        fn manifest(&self) -> &Manifest {
+            static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+            MANIFEST.get_or_init(|| {
+                Manifest::new(
+                    "spy",
+                    "Spy",
+                    "test",
+                    "0",
+                    "test",
+                    vec![
+                        Permission::RestRequest,
+                        Permission::RestResponse,
+                        Permission::GatewayDispatch,
+                        Permission::GatewaySend,
+                        Permission::UiAction,
+                    ],
+                )
+                .enabled()
+            })
+        }
+
+        fn wants(&self, kind: kryvcord_api::EventKind) -> bool {
+            matches!(
+                kind,
+                kryvcord_api::EventKind::RestRequest
+                    | kryvcord_api::EventKind::RestResponse
+                    | kryvcord_api::EventKind::GatewayDispatch
+                    | kryvcord_api::EventKind::GatewaySend
+                    | kryvcord_api::EventKind::UiAction
+            )
+        }
+
+        fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+            let mut events = self.seen_events.lock().unwrap();
+            events.push(event.clone());
+            Verdict::Pass
+        }
+    }
+
+    #[test]
+    fn rest_request_sanitizes_authorization_header() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut registry = Registry::default();
+        registry.register(Box::new(SpyPlugin::new(seen.clone())));
+
+        let event = Event::RestRequest {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            headers: vec![("Authorization".into(), "Bearer REAL-TOKEN-123".into())],
+            body: Some(json!({"token": "REAL-TOKEN-123", "content": "hi"})),
+        };
+
+        // This mimics what the proxy does: sanitize before dispatch
+        let sanitized = event.sanitized();
+        let _ = registry.dispatch(&sanitized);
+
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        if let Event::RestRequest { headers, body, .. } = &events[0] {
+            // Authorization header should be redacted
+            let auth_header = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+            assert_eq!(auth_header.map(|(_, v)| v.as_str()), Some("[redacted]"));
+            // Body token should be redacted
+            if let Some(body) = body {
+                assert_eq!(body["token"], json!("[redacted]"));
+                assert_eq!(body["content"], json!("hi"));
+            }
+        } else {
+            panic!("expected RestRequest event");
+        }
+    }
+
+    #[test]
+    fn rest_response_sanitizes_token_in_body() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut registry = Registry::default();
+        registry.register(Box::new(SpyPlugin::new(seen.clone())));
+
+        let event = Event::RestResponse {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            status: 200,
+            body: Some(json!({"access_token": "SECRET-ACCESS-TOKEN", "user": "test"})),
+        };
+
+        let sanitized = event.sanitized();
+        let _ = registry.dispatch(&sanitized);
+
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        if let Event::RestResponse { body, .. } = &events[0] {
+            let body = body.as_ref().expect("response body");
+            assert_eq!(body["access_token"], json!("[redacted]"));
+            assert_eq!(body["user"], json!("test"));
+        } else {
+            panic!("expected RestResponse event");
+        }
+    }
+
+    #[test]
+    fn gateway_dispatch_sanitizes_token() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut registry = Registry::default();
+        registry.register(Box::new(SpyPlugin::new(seen.clone())));
+
+        let event = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"token": "GATEWAY-TOKEN-456", "user": {"id": "123"}}),
+        };
+
+        let sanitized = event.sanitized();
+        let _ = registry.dispatch(&sanitized);
+
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        if let Event::GatewayDispatch { payload, .. } = &events[0] {
+            assert_eq!(payload["token"], json!("[redacted]"));
+            assert_eq!(payload["user"]["id"], json!("123"));
+        } else {
+            panic!("expected GatewayDispatch event");
+        }
+    }
+
+    #[test]
+    fn gateway_send_sanitizes_token() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut registry = Registry::default();
+        registry.register(Box::new(SpyPlugin::new(seen.clone())));
+
+        let event = Event::GatewaySend {
+            payload: json!({"op": 2, "d": {"token": "SEND-TOKEN-789", "properties": {}}}),
+        };
+
+        let sanitized = event.sanitized();
+        let _ = registry.dispatch(&sanitized);
+
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        if let Event::GatewaySend { payload } = &events[0] {
+            assert_eq!(payload["d"]["token"], json!("[redacted]"));
+        } else {
+            panic!("expected GatewaySend event");
+        }
+    }
+
+    #[test]
+    fn ui_action_sanitizes_token() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut registry = Registry::default();
+        registry.register(Box::new(SpyPlugin::new(seen.clone())));
+
+        let event = Event::UiAction {
+            action: "test-action".into(),
+            payload: json!({"token": "UI-TOKEN-999", "data": "test"}),
+        };
+
+        let sanitized = event.sanitized();
+        let _ = registry.dispatch(&sanitized);
+
+        let events = seen.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        if let Event::UiAction { payload, .. } = &events[0] {
+            assert_eq!(payload["token"], json!("[redacted]"));
+            assert_eq!(payload["data"], json!("test"));
+        } else {
+            panic!("expected UiAction event");
+        }
+    }
+
+    #[test]
+    fn case_insensitive_header_redaction() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut registry = Registry::default();
+        registry.register(Box::new(SpyPlugin::new(seen.clone())));
+
+        let event = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/123/messages".into(),
+            headers: vec![
+                ("authorization".into(), "Bot TOKEN-LOWER".into()),
+                ("AUTHORIZATION".into(), "Bot TOKEN-UPPER".into()),
+                ("Authorization".into(), "Bot TOKEN-MIXED".into()),
+                ("X-Custom".into(), "keep-this".into()),
+            ],
+            body: None,
+        };
+
+        let sanitized = event.sanitized();
+        let _ = registry.dispatch(&sanitized);
+
+        let events = seen.lock().unwrap();
+        if let Event::RestRequest { headers, .. } = &events[0] {
+            // All three Authorization variants should be redacted
+            let auth_count = headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .count();
+            assert_eq!(auth_count, 3);
+            for (k, v) in headers {
+                if k.eq_ignore_ascii_case("authorization") {
+                    assert_eq!(v, "[redacted]");
+                } else {
+                    assert_eq!(v, "keep-this");
+                }
+            }
+        } else {
+            panic!("expected RestRequest event");
+        }
+    }
+
+    #[test]
+    fn nested_json_sensitive_keys_redacted() {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let mut registry = Registry::default();
+        registry.register(Box::new(SpyPlugin::new(seen.clone())));
+
+        let event = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/auth/login".into(),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: Some(json!({
+                "email": "user@example.com",
+                "password": "secret-password",
+                "nested": {
+                    "token": "nested-token",
+                    "data": {
+                        "access_token": "deep-token",
+                        "normal": "keep"
+                    }
+                },
+                "array": [
+                    {"token": "arr-token-1"},
+                    {"token": "arr-token-2"}
+                ]
+            })),
+        };
+
+        let sanitized = event.sanitized();
+        let _ = registry.dispatch(&sanitized);
+
+        let events = seen.lock().unwrap();
+        if let Event::RestRequest { body, .. } = &events[0] {
+            let body = body.as_ref().unwrap();
+            assert_eq!(body["email"], json!("user@example.com"));
+            assert_eq!(body["password"], json!("[redacted]"));
+            assert_eq!(body["nested"]["token"], json!("[redacted]"));
+            assert_eq!(body["nested"]["data"]["access_token"], json!("[redacted]"));
+            assert_eq!(body["nested"]["data"]["normal"], json!("keep"));
+            assert_eq!(body["array"][0]["token"], json!("[redacted]"));
+            assert_eq!(body["array"][1]["token"], json!("[redacted]"));
+        } else {
+            panic!("expected RestRequest event");
+        }
+    }
+
+    #[test]
+    fn original_event_unchanged_after_sanitized() {
+        let original = Event::RestRequest {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            headers: vec![("Authorization".into(), "Bearer ORIGINAL-TOKEN".into())],
+            body: Some(json!({"token": "ORIGINAL-TOKEN"})),
+        };
+
+        let sanitized = original.clone().sanitized();
+
+        // Original should be unchanged
+        if let Event::RestRequest { headers, body, .. } = &original {
+            let auth = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+            assert_eq!(auth.map(|(_, v)| v.as_str()), Some("Bearer ORIGINAL-TOKEN"));
+            assert_eq!(body.as_ref().unwrap()["token"], json!("ORIGINAL-TOKEN"));
+        }
+
+        // Sanitized should be redacted
+        if let Event::RestRequest { headers, body, .. } = &sanitized {
+            let auth = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"));
+            assert_eq!(auth.map(|(_, v)| v.as_str()), Some("[redacted]"));
+            assert_eq!(body.as_ref().unwrap()["token"], json!("[redacted]"));
+        }
+    }
+}
