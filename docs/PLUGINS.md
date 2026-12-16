@@ -38,7 +38,7 @@ without the explicit per-plugin opt-in
 | Unindent | `unindent` | Done | Removes leading indentation from outgoing message lines. |
 | FakeNitro | — | Impossible (network) | Emoji/sticker substitution is client-side rendering; needs composer/emoji-picker UI hooks. |
 | PermissionsViewer | — | Impossible (network) | Renders channel permission matrices in the client UI; needs a GPUI surface. |
-| ViewRaw | `view-raw` | Planned | Logs raw (sanitized) payloads locally for debugging. |
+| ViewRaw | `view-raw` | Done | Logs sanitized gateway payloads locally for debugging. |
 | Translate | — | Planned | Needs a user-configured translation provider; the plugin host has no HTTP access by design. |
 | ShikiCodeblocks | — | Impossible (network) | Code highlighting is message rendering; Phoenix GPUI has no CSS/DOM surface for it. |
 | CtrlEnterSend | — | Impossible (network) | Keybind behavior lives in the composer; UI-layer blocked. |

@@ -1015,6 +1015,7 @@ mod tests {
         kv: std::collections::HashMap<String, Value>,
         settings: std::collections::HashMap<String, Value>,
         notifications: Vec<(String, String)>,
+        logs: Vec<String>,
     }
     impl Host for MapHost {
         fn setting(&self, k: &str) -> Option<Value> {
@@ -1029,7 +1030,9 @@ mod tests {
         fn notify(&mut self, t: &str, b: &str) {
             self.notifications.push((t.into(), b.into()));
         }
-        fn log(&mut self, _m: &str) {}
+        fn log(&mut self, m: &str) {
+            self.logs.push(m.into());
+        }
     }
 
     #[test]
@@ -1352,6 +1355,61 @@ mod tests {
         };
         assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
         assert_eq!(p.manifest().id, "typing-tweaks");
+    }
+
+    #[test]
+    fn typing_tweaks_throttles_repeat_typing_indicators() {
+        let mut p = TypingTweaks::new();
+        let typing = |channel: &str| Event::RestRequest {
+            method: "POST".into(),
+            url: format!("https://discord.com/api/v10/channels/{channel}/typing"),
+            headers: vec![],
+            body: None,
+        };
+        // First indicator passes and is recorded.
+        assert_eq!(p.on_event(&mut NoHost, &typing("1")), Verdict::Pass);
+        // Immediate repeat in the same channel is dropped.
+        assert_eq!(p.on_event(&mut NoHost, &typing("1")), Verdict::Drop);
+        // A different channel is tracked independently.
+        assert_eq!(p.on_event(&mut NoHost, &typing("2")), Verdict::Pass);
+        // Non-typing traffic untouched.
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({"content": "hi"})),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        assert_eq!(p.manifest().id, "typing-tweaks");
+    }
+
+    #[test]
+    fn view_raw_logs_sanitized_payload_and_truncates() {
+        let mut p = ViewRaw;
+        let mut host = MapHost::default();
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "id": "100",
+                "content": "hello world",
+                "token": "SECRET-TOKEN",
+                "author": {"id": "9", "username": "alice"}
+            }),
+        };
+        assert_eq!(p.on_event(&mut host, &ev), Verdict::Pass);
+        assert_eq!(host.logs.len(), 1);
+        assert!(host.logs[0].contains("raw MESSAGE_CREATE:"));
+        // Truncation path.
+        let big = json!({"content": "x".repeat(3000)});
+        let ev2 = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: big,
+        };
+        p.on_event(&mut host, &ev2);
+        assert_eq!(host.logs.len(), 2);
+        assert!(host.logs[1].ends_with("…[truncated]"));
+        assert!(host.logs[1].len() <= 2000 + "…[truncated]".len());
+        assert_eq!(p.manifest().id, "view-raw");
     }
 
     #[test]
