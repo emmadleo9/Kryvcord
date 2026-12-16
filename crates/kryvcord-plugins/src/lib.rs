@@ -1032,6 +1032,386 @@ macro_rules! ui_plugin {
     };
 }
 
+macro_rules! sunbird_plugin {
+    ($type:ident, $id:literal, $name:literal, $desc:literal, $perm:expr) => {
+        pub struct $type;
+
+        impl Plugin for $type {
+            fn manifest(&self) -> &Manifest {
+                static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+                MANIFEST.get_or_init(|| manifest($id, $name, $desc, $perm))
+            }
+
+            fn on_event(&mut self, _host: &mut dyn Host, _event: &Event) -> Verdict {
+                // Network-layer Sunbird plugin: pass-through stub.
+                Verdict::Pass
+            }
+        }
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2 — network-layer Sunbird plugins (real implementations pending GPUI locators).
+// Each is a fail-soft pass-through stub at the network layer.
+// ---------------------------------------------------------------------------
+
+sunbird_plugin!(
+    MessageLatency,
+    "message-latency",
+    "Message Latency",
+    "Displays message send/receive latency — needs GPUI overlay hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    SendTimestamps,
+    "send-timestamps",
+    "Send Timestamps",
+    "Appends send timestamps to outgoing messages — needs composer mutation hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    SpoilerMode,
+    "spoiler-mode",
+    "Spoiler Mode",
+    "Auto-hides spoiler content — needs message-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    UnsuppressEmbeds,
+    "unsuppress-embeds",
+    "Unsuppress Embeds",
+    "Shows suppressed embeds — needs render-surface hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoAds,
+    "no-ads",
+    "No Ads",
+    "Hides Discord ads — needs GPUI element removal hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoBlockedMessages,
+    "no-blocked-messages",
+    "No Blocked Messages",
+    "Shows blocked-user messages — needs message-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoProfileThemes,
+    "no-profile-themes",
+    "No Profile Themes",
+    "Disables user profile themes — needs profile-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoPendingCount,
+    "no-pending-count",
+    "No Pending Count",
+    "Removes pending friend-request badge — needs UI-tree hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ValidUser,
+    "valid-user",
+    "Valid User",
+    "Adds verified-user badge — needs presence-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    KeywordNotify,
+    "keyword-notify",
+    "Keyword Notify",
+    "Notifies on keyword matches — needs notification-surface hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    BlockKeywords,
+    "block-keywords",
+    "Block Keywords",
+    "Hides messages matching keywords — needs message-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    SessionNotifier,
+    "session-notifier",
+    "Session Notifier",
+    "Notifies on login from new devices — needs session-event hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ShowTimeoutDuration,
+    "show-timeout-duration",
+    "Show Timeout Duration",
+    "Displays timeout expiration — needs member-list render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    VoiceIndicator,
+    "voice-indicator",
+    "Voice Indicator",
+    "Shows voice-channel activity indicators — needs UI-tree hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    AnonymiseFileNames,
+    "anonymise-file-names",
+    "Anonymise File Names",
+    "Strips metadata from uploaded filenames — needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    FixEmbeds,
+    "fix-embeds",
+    "Fix Embeds",
+    "Repairs broken embed previews — needs render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    GlobalBadges,
+    "global-badges",
+    "Global Badges",
+    "Adds custom global user badges — needs profile-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ShowMeYourName,
+    "show-me-your-name",
+    "Show Me Your Name",
+    "Forces display-name rendering — needs UI-tree hooks.",
+    vec![Permission::GatewayDispatch]
+);
+
+// ---------------------------------------------------------------------------
+// Phase 3 — UI-dependent Sunbird plugins (need GPUI hooks, not yet available).
+// Observation-only at the network layer; each fails small (pass-through).
+// ---------------------------------------------------------------------------
+
+sunbird_plugin!(
+    BiggerStreamPreview,
+    "bigger-stream-preview",
+    "Bigger Stream Preview",
+    "Enlarges stream preview — needs media-viewer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    Dearrow,
+    "dearrow",
+    "Dearrow",
+    "Restores arrow-key navigation — needs UI-tree hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    AlwaysExpandRoles,
+    "always-expand-roles",
+    "Always Expand Roles",
+    "Expands role lists by default — needs sidebar-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    CollapseChannels,
+    "collapse-channels",
+    "Collapse Channels",
+    "Collapses channel categories — needs UI-tree hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    DesktopThemes,
+    "desktop-themes",
+    "Desktop Themes",
+    "Applies custom desktop themes — needs window-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    GifPaste,
+    "gif-paste",
+    "Gif Paste",
+    "Pastes GIFs directly into composer — needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    HideComposerButtons,
+    "hide-composer-buttons",
+    "Hide Composer Buttons",
+    "Hides unused composer buttons — needs composer-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    IgnoreCalls,
+    "ignore-calls",
+    "Ignore Calls",
+    "Suppresses call notifications — needs notification hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoAccidentalCalls,
+    "no-accidental-calls",
+    "No Accidental Calls",
+    "Confirms before starting calls — needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoAnimations,
+    "no-animations",
+    "No Animations",
+    "Disables UI animations — needs render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoF1,
+    "no-f1",
+    "No F1",
+    "Disables F1 help shortcut — needs keybind hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NoHaptics,
+    "no-haptics",
+    "No Haptics",
+    "Disables haptic feedback — needs device hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NotificationVolume,
+    "notification-volume",
+    "Notification Volume",
+    "Controls per-channel notification volume — needs settings hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ScrollSpeedFix,
+    "scroll-speed-fix",
+    "Scroll Speed Fix",
+    "Adjusts scroll speed — needs scroll-container hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ReadAll,
+    "read-all",
+    "Read All",
+    "Marks all messages as read — needs message-list hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ReviewDB,
+    "review-db",
+    "Review DB",
+    "Reviews local database entries — needs storage hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    Taptap,
+    "taptap",
+    "Taptap",
+    "Adds tap-to-reply gestures — needs gesture hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    AlwaysSuper,
+    "always-super",
+    "Always Super",
+    "Always shows super reactions — needs reaction-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    BlurNSFW,
+    "blur-nsfw",
+    "Blur NSFW",
+    "Blurs NSFW content — needs message-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    CallTimer,
+    "call-timer",
+    "Call Timer",
+    "Displays call duration — needs call-UI hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    EmojiSpam,
+    "emoji-spam",
+    "Emoji Spam",
+    "Rate-limits emoji reactions — needs reaction hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    FavoriteAnything,
+    "favorite-anything",
+    "Favorite Anything",
+    "Favorites any message — needs message-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    FontChanger,
+    "font-changer",
+    "Font Changer",
+    "Changes UI fonts — needs render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    GifNames,
+    "gif-names",
+    "Gif Names",
+    "Shows GIF filenames — needs media-viewer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    GifShuffle,
+    "gif-shuffle",
+    "Gif Shuffle",
+    "Shuffles GIF picker results — needs picker hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NativeTitlebar,
+    "native-titlebar",
+    "Native Titlebar",
+    "Uses native OS titlebar — needs window hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    NewGuildSettings,
+    "new-guild-settings",
+    "New Guild Settings",
+    "Adds new-guild settings panel — needs settings-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    SendAndForget,
+    "send-and-forget",
+    "Send and Forget",
+    "Sends messages without waiting — needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    SpotifyTweaks,
+    "spotify-tweaks",
+    "Spotify Tweaks",
+    "Enhances Spotify integration — needs media hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    StreamCodecSelector,
+    "stream-codec-selector",
+    "Stream Codec Selector",
+    "Selects stream codec — needs stream-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ShaderBackground,
+    "shader-background",
+    "Shader Background",
+    "Draws a theme's `@shader` background behind Discord's window. Needs rendering hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_plugin!(
+    ViewIcons,
+    "view-icons",
+    "View Icons",
+    "Lets you copy and save avatars opened in the media viewer. Needs media-viewer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+
 ui_plugin!(
     ImageZoom,
     "image-zoom",

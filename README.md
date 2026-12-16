@@ -38,11 +38,32 @@ Chromium, and no webpack bundle to patch. > **⚠️ MITM proxy is DISABLED by d
 
 - Plugin engine with permissions, settings + KV persistence
   (`kryvcord-api`, `kryvcord-core`)
-- 14 built-in plugins (network layer): **No Telemetry**, **Clear URLs**,
-  **Silent Typing**, **Silent Message Toggle**, **Message Logger** (observe-only),
-  **No Reply Mention**, **Reply Timestamp**, **Relationship Notifier**,
-  **Game Activity Toggle**, **Unindent**, **Typing Tweaks**, **View Raw**,
-  **Word Count**, **Text Replace** (`kryvcord-plugins`)
+- 87 built-in plugins (all fail-soft pass-through at network layer until GPUI
+  locators exist for a pinned Phoenix build):
+  - 15 network-layer built-ins: **No Telemetry**, **Clear URLs**, **Silent Typing**,
+    **Silent Message Toggle**, **Message Logger** (observe-only), **No Reply Mention**,
+    **Reply Timestamp**, **Relationship Notifier**, **Game Activity Toggle**, **Unindent**,
+    **Typing Tweaks**, **View Raw**, **Word Count**, **Text Replace**, **Translate**
+    (`kryvcord-plugins`)
+  - 10 impossible (network-layer UI stubs): **Quick Reply**, **Quick Mention**,
+    **Fake Nitro**, **Permissions Viewer**, **Shiki Codeblocks**, **Ctrl+Enter Send**,
+    **No Typing Animation**, **Add Attachments**, **Message Click Actions**, **Composer Select**
+  - 12 UI-layer stubs: **Image Zoom**, **Pin DMs**, **Spotify Controls**, **Quest Master**,
+    **Always Animate**, **Show Hidden Channels**, **Member Count**, **Typing Indicator**,
+    **Read All Notifications Button**, **Friends Since**, **Platform Indicators**, **Decor**
+  - 18 Sunbird network-layer stubs: **Message Latency**, **Send Timestamps**, **Spoiler Mode**,
+    **Unsuppress Embeds**, **No Ads**, **No Blocked Messages**, **No Profile Themes**,
+    **No Pending Count**, **Valid User**, **Keyword Notify**, **Block Keywords**,
+    **Session Notifier**, **Show Timeout Duration**, **Voice Indicator**, **Anonymise File Names**,
+    **Fix Embeds**, **Global Badges**, **Show Me Your Name**
+  - 32 Sunbird UI-layer stubs: **Bigger Stream Preview**, **Dearrow**, **Always Expand Roles**,
+    **Collapse Channels**, **Desktop Themes**, **Gif Paste**, **Hide Composer Buttons**,
+    **Ignore Calls**, **No Accidental Calls**, **No Animations**, **No F1**, **No Haptics**,
+    **Notification Volume**, **Scroll Speed Fix**, **Read All**, **Review DB**, **Taptap**,
+    **Always Super**, **Blur NSFW**, **Call Timer**, **Emoji Spam**, **Favorite Anything**,
+    **Font Changer**, **Gif Names**, **Gif Shuffle**, **Native Titlebar**, **New Guild Settings**,
+    **Send and Forget**, **Spotify Tweaks**, **Stream Codec Selector**, **Shader Background**,
+    **View Icons**
 - MITM proxy transport (**disabled by default**, `--features mitm-experimental` only):
   REST interception with a per-install CA constrained
   (X.509 name constraints) to Discord domains, Gateway `zlib-stream`
@@ -98,6 +119,9 @@ cargo build --release
 
 # Or with static CRT for the loader/launcher (recommended on Windows):
 .\scripts\build.ps1
+
+# Or one-step build + install:
+.\scripts\install.ps1
 ```
 
 Artifacts in `target\release\`:
