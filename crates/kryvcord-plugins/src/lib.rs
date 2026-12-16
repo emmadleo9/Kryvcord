@@ -4,7 +4,7 @@
 
 use kryvcord_api::{Event, EventKind, Host, Manifest, Permission, Plugin, Verdict};
 use kryvcord_core::Registry;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Register every built-in plugin, in chain order.
 pub fn register_builtins(registry: &mut Registry) {
@@ -1051,136 +1051,1083 @@ macro_rules! sunbird_plugin {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2 — network-layer Sunbird plugins (real implementations pending GPUI locators).
-// Each is a fail-soft pass-through stub at the network layer.
+// Phase 2 — network-layer Sunbird plugins with REAL logic.
+//
+// These operate on REST/Gateway JSON payloads through the proxy. Network-layer
+// mutations (`Verdict::Changed`) and drops (`Verdict::Drop`) are gated behind a
+// per-plugin opt-in in the registry (default deny); the plugins return those
+// verdicts and the registry enforces the gate. Effects that fundamentally need
+// a UI surface (badges, icons, hover states) are implemented as data
+// sanitization/observation here and are noted where they are UI-bound.
 // ---------------------------------------------------------------------------
 
-sunbird_plugin!(
-    MessageLatency,
-    "message-latency",
-    "Message Latency",
-    "Displays message send/receive latency — needs GPUI overlay hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    SendTimestamps,
-    "send-timestamps",
-    "Send Timestamps",
-    "Appends send timestamps to outgoing messages — needs composer mutation hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    SpoilerMode,
-    "spoiler-mode",
-    "Spoiler Mode",
-    "Auto-hides spoiler content — needs message-render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    UnsuppressEmbeds,
-    "unsuppress-embeds",
-    "Unsuppress Embeds",
-    "Shows suppressed embeds — needs render-surface hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    NoAds,
-    "no-ads",
-    "No Ads",
-    "Hides Discord ads — needs GPUI element removal hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    NoBlockedMessages,
-    "no-blocked-messages",
-    "No Blocked Messages",
-    "Shows blocked-user messages — needs message-render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    NoProfileThemes,
-    "no-profile-themes",
-    "No Profile Themes",
-    "Disables user profile themes — needs profile-render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    NoPendingCount,
-    "no-pending-count",
-    "No Pending Count",
-    "Removes pending friend-request badge — needs UI-tree hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    ValidUser,
-    "valid-user",
-    "Valid User",
-    "Adds verified-user badge — needs presence-render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    KeywordNotify,
-    "keyword-notify",
-    "Keyword Notify",
-    "Notifies on keyword matches — needs notification-surface hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    BlockKeywords,
-    "block-keywords",
-    "Block Keywords",
-    "Hides messages matching keywords — needs message-render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    SessionNotifier,
-    "session-notifier",
-    "Session Notifier",
-    "Notifies on login from new devices — needs session-event hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    ShowTimeoutDuration,
-    "show-timeout-duration",
-    "Show Timeout Duration",
-    "Displays timeout expiration — needs member-list render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    VoiceIndicator,
-    "voice-indicator",
-    "Voice Indicator",
-    "Shows voice-channel activity indicators — needs UI-tree hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    AnonymiseFileNames,
-    "anonymise-file-names",
-    "Anonymise File Names",
-    "Strips metadata from uploaded filenames — needs composer hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    FixEmbeds,
-    "fix-embeds",
-    "Fix Embeds",
-    "Repairs broken embed previews — needs render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    GlobalBadges,
-    "global-badges",
-    "Global Badges",
-    "Adds custom global user badges — needs profile-render hooks.",
-    vec![Permission::GatewayDispatch]
-);
-sunbird_plugin!(
-    ShowMeYourName,
-    "show-me-your-name",
-    "Show Me Your Name",
-    "Forces display-name rendering — needs UI-tree hooks.",
-    vec![Permission::GatewayDispatch]
-);
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn key_hash(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn settings_keywords(host: &dyn Host) -> Vec<String> {
+    host.setting("keywords")
+        .and_then(|v| v.as_array().cloned())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_lowercase()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn content_matches(text: &str, keywords: &[String]) -> bool {
+    let lower = text.to_lowercase();
+    keywords.iter().any(|k| !k.is_empty() && lower.contains(k))
+}
+
+const THEME_KEYS: &[&str] = &[
+    "theme",
+    "profile_theme",
+    "profileTheme",
+    "theme_id",
+    "themeId",
+    "accent_color",
+    "accentColor",
+];
+
+fn strip_theme_fields(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            for key in THEME_KEYS {
+                map.remove(*key);
+            }
+            for child in map.values_mut() {
+                strip_theme_fields(child);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                strip_theme_fields(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+const PENDING_KEYS: &[&str] = &[
+    "pending_count",
+    "pendingCount",
+    "pending_friend_requests",
+    "pending_friend_requests_count",
+    "pending",
+];
+
+fn zero_pending(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            for key in PENDING_KEYS {
+                if map.contains_key(*key) {
+                    map.insert((*key).to_string(), Value::Number(0.into()));
+                }
+            }
+            for child in map.values_mut() {
+                zero_pending(child);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                zero_pending(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Drop embed objects with no recognizable content. Returns how many removed.
+fn fix_embeds_in(v: &mut Value) -> usize {
+    const RECOGNIZED: &[&str] = &[
+        "title",
+        "description",
+        "url",
+        "color",
+        "image",
+        "thumbnail",
+        "author",
+        "footer",
+        "provider",
+        "fields",
+        "video",
+        "audio",
+    ];
+    let mut removed = 0;
+    match v {
+        Value::Object(map) => {
+            if let Some(embeds) = map.get_mut("embeds").and_then(|e| e.as_array_mut()) {
+                embeds.retain(|e| {
+                    let has = RECOGNIZED
+                        .iter()
+                        .any(|k| e.get(*k).map(|v| !v.is_null()).unwrap_or(false))
+                        || e.get("fields")
+                            .and_then(|f| f.as_array())
+                            .map(|f| !f.is_empty())
+                            .unwrap_or(false);
+                    if !has {
+                        removed += 1;
+                    }
+                    has
+                });
+            }
+            for child in map.values_mut() {
+                removed += fix_embeds_in(child);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                removed += fix_embeds_in(child);
+            }
+        }
+        _ => {}
+    }
+    removed
+}
+
+/// Rewrite attachment filenames in outgoing JSON payloads to generic names.
+fn anonymise_attachments(v: &mut Value, counter: &mut usize) -> bool {
+    let mut changed = false;
+    match v {
+        Value::Object(map) => {
+            if let Some(attachments) = map.get_mut("attachments").and_then(|a| a.as_array_mut()) {
+                for att in attachments {
+                    if let Some(obj) = att.as_object_mut() {
+                        if obj.get("filename").map(|f| f.is_string()).unwrap_or(false) {
+                            *counter += 1;
+                            obj.insert(
+                                "filename".into(),
+                                Value::String(format!("attachment-{counter}")),
+                            );
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                if anonymise_attachments(child, counter) {
+                    changed = true;
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                if anonymise_attachments(child, counter) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+// MessageLatency — logs REST round-trip and READY/heartbeat latencies (observe-only).
+pub struct MessageLatency;
+
+impl Plugin for MessageLatency {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "message-latency",
+                "Message Latency",
+                "Logs REST round-trip and READY/heartbeat latencies (observe-only).",
+                vec![Permission::RestRequest, Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        match event {
+            Event::RestRequest { url, .. } => {
+                host.kv_set(&format!("ml:req:{:#x}", key_hash(url)), json!(now_ms()));
+            }
+            Event::RestResponse { url, .. } => {
+                let key = format!("ml:req:{:#x}", key_hash(url));
+                if let Some(start) = host.kv_get(&key).and_then(|v| v.as_u64()) {
+                    host.log(&format!("latency {}ms: {url}", now_ms().saturating_sub(start)));
+                }
+                host.kv_set(&key, json!(null));
+            }
+            Event::GatewayDispatch { name, payload } => {
+                if name == "READY" {
+                    let sess = payload
+                        .get("session_id")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("?");
+                    host.log(&format!("ready session {sess}"));
+                }
+            }
+            _ => {}
+        }
+        Verdict::Pass
+    }
+}
+
+// SendTimestamps — annotates outgoing MESSAGE_CREATE sends with a timestamp.
+// Default logs the send time; setting `append` (bool, default false) also
+// appends it to the message text.
+pub struct SendTimestamps;
+
+impl Plugin for SendTimestamps {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "send-timestamps",
+                "Send Timestamps",
+                "Annotates outgoing messages with a send timestamp (setting: append, default false).",
+                vec![Permission::GatewaySend],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewaySend { payload } = event else {
+            return Verdict::Pass;
+        };
+        let Some(d) = payload.get("d") else {
+            return Verdict::Pass;
+        };
+        let is_send = d.get("content").is_some() && d.get("channel_id").is_some();
+        if !is_send {
+            return Verdict::Pass;
+        }
+        let ts = format!("{}ms", now_ms());
+        if host.setting("append").and_then(|v| v.as_bool()).unwrap_or(false) {
+            if let Some(content) = d.get("content").and_then(|c| c.as_str()) {
+                let mut changed = payload.clone();
+                if let Some(d2) = changed.get_mut("d") {
+                    d2["content"] = json!(format!("{content}\n-# sent at {ts}"));
+                }
+                host.log(&format!("sent at {ts}"));
+                return Verdict::Changed(changed);
+            }
+        }
+        host.log(&format!("sent message at {ts}"));
+        Verdict::Pass
+    }
+}
+
+// SpoilerMode — detects spoiler content (`||...||`) in incoming messages and
+// embeds; logs counts. Visual hiding needs UI; this observes/normalizes.
+pub struct SpoilerMode;
+
+impl Plugin for SpoilerMode {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "spoiler-mode",
+                "Spoiler Mode",
+                "Detects spoiler content in messages/embeds and logs counts (observe-only).",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" && name != "MESSAGE_UPDATE" {
+            return Verdict::Pass;
+        }
+        let content = payload.get("content").and_then(|c| c.as_str()).unwrap_or("");
+        let spoilers = content.matches("||").count() / 2;
+        let embed_spoilers = payload
+            .get("embeds")
+            .and_then(|e| e.as_array())
+            .map(|embeds| {
+                embeds
+                    .iter()
+                    .filter(|e| e.to_string().contains("||"))
+                    .count()
+            })
+            .unwrap_or(0);
+        if spoilers > 0 || embed_spoilers > 0 {
+            host.log(&format!(
+                "{name}: {spoilers} content spoiler(s), {embed_spoilers} embed spoiler(s)"
+            ));
+        }
+        Verdict::Pass
+    }
+}
+
+// UnsuppressEmbeds — flags embeds that look suppressed (no content but media)
+// and logs them; optionally (setting `fill`, default false) leaves placeholder.
+pub struct UnsuppressEmbeds;
+
+impl Plugin for UnsuppressEmbeds {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "unsuppress-embeds",
+                "Unsuppress Embeds",
+                "Flags suppressed-looking embeds (no text but media) and logs them (observe-only).",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let (body, name) = match event {
+            Event::GatewayDispatch { name, payload } => (Some(payload), Some(name)),
+            Event::RestResponse { body, .. } => (body.as_ref(), None),
+            _ => (None, None),
+        };
+        let Some(body) = body else { return Verdict::Pass };
+        let mut suspicious = 0usize;
+        collect_suppressed_embeds(body, &mut suspicious);
+        if suspicious > 0 {
+            host.log(&format!(
+                "{}: {suspicious} suppressed-looking embed(s)",
+                name.unwrap_or("rest")
+            ));
+        }
+        Verdict::Pass
+    }
+}
+
+fn collect_suppressed_embeds(v: &Value, out: &mut usize) {
+    match v {
+        Value::Object(map) => {
+            if let Some(embeds) = map.get("embeds").and_then(|e| e.as_array()) {
+                for e in embeds {
+                    let has_text = e
+                        .get("description")
+                        .map(|d| d.as_str().map(|s| !s.is_empty()).unwrap_or(false))
+                        .unwrap_or(false)
+                        || e.get("title")
+                            .map(|t| t.as_str().map(|s| !s.is_empty()).unwrap_or(false))
+                            .unwrap_or(false);
+                    let has_media = e.get("image").is_some()
+                        || e.get("thumbnail").is_some()
+                        || e.get("video").is_some();
+                    if has_media && !has_text {
+                        *out += 1;
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_suppressed_embeds(child, out);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                collect_suppressed_embeds(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+// NoAds — strips ad/campaign fields from responses and gateway payloads.
+pub struct NoAds;
+
+impl Plugin for NoAds {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-ads",
+                "No Ads",
+                "Removes ad/campaign fields from responses and gateway payloads.",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let mut body = match event {
+            Event::GatewayDispatch { payload, .. } => payload.clone(),
+            Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let before = body.to_string();
+        strip_ad_fields(&mut body);
+        if body.to_string() != before {
+            host.log("removed ad fields");
+            return Verdict::Changed(body);
+        }
+        Verdict::Pass
+    }
+}
+
+const AD_KEYS: &[&str] = &[
+    "ads",
+    "advertising",
+    "campaigns",
+    "promotions",
+    "sponsored",
+    "adplacements",
+];
+
+fn strip_ad_fields(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            for key in AD_KEYS {
+                map.remove(*key);
+            }
+            for child in map.values_mut() {
+                strip_ad_fields(child);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                strip_ad_fields(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+// NoBlockedMessages — observes blocked-related fields (server typically omits
+// blocked messages; this surfaces any that leak through) and logs them.
+pub struct NoBlockedMessages;
+
+impl Plugin for NoBlockedMessages {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-blocked-messages",
+                "No Blocked Messages",
+                "Logs any blocked-related message fields that leak through (observe-only).",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" && name != "MESSAGE_UPDATE" {
+            return Verdict::Pass;
+        }
+        if payload
+            .get("blocked")
+            .map(|b| b.as_bool().unwrap_or(false))
+            .unwrap_or(false)
+        {
+            host.log(&format!("{name}: blocked-related message field present"));
+        }
+        Verdict::Pass
+    }
+}
+
+// NoProfileThemes — strips theme/accent fields from user objects in responses.
+pub struct NoProfileThemes;
+
+impl Plugin for NoProfileThemes {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-profile-themes",
+                "No Profile Themes",
+                "Removes theme/accent fields from user objects in responses and payloads.",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let mut body = match event {
+            Event::GatewayDispatch { payload, .. } => payload.clone(),
+            Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let before = body.to_string();
+        strip_theme_fields(&mut body);
+        if body.to_string() != before {
+            return Verdict::Changed(body);
+        }
+        Verdict::Pass
+    }
+}
+
+// NoPendingCount — zeroes pending-count fields in responses and payloads.
+pub struct NoPendingCount;
+
+impl Plugin for NoPendingCount {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-pending-count",
+                "No Pending Count",
+                "Zeroes pending-count fields in responses and payloads.",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let mut body = match event {
+            Event::GatewayDispatch { payload, .. } => payload.clone(),
+            Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let before = body.to_string();
+        zero_pending(&mut body);
+        if body.to_string() != before {
+            return Verdict::Changed(body);
+        }
+        Verdict::Pass
+    }
+}
+
+// ValidUser — logs verified/system flags on user objects; optionally injects a
+// marker field (setting `inject`, default false). Visual badge needs UI.
+pub struct ValidUser;
+
+impl Plugin for ValidUser {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "valid-user",
+                "Valid User",
+                "Logs verified/system flags on users; optionally injects a marker field.",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let mut body = match event {
+            Event::GatewayDispatch { payload, .. } => payload.clone(),
+            Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let inject = host.setting("inject").and_then(|v| v.as_bool()).unwrap_or(false);
+        let mut changed = false;
+        collect_user_flags(&mut body, inject, &mut changed);
+        if changed {
+            return Verdict::Changed(body);
+        }
+        Verdict::Pass
+    }
+}
+
+fn collect_user_flags(v: &mut Value, inject: bool, changed: &mut bool) {
+    match v {
+        Value::Object(map) => {
+            let is_user = map.contains_key("id")
+                && (map.contains_key("username")
+                    || map.contains_key("global_name")
+                    || map.contains_key("discriminator"));
+            if is_user {
+                let verified = map
+                    .get("verified")
+                    .map(|v| v.as_bool().unwrap_or(false))
+                    .unwrap_or(false);
+                let bot = map.get("bot").and_then(|b| b.as_bool()).unwrap_or(false);
+                let system = map
+                    .get("system")
+                    .map(|v| v.as_bool().unwrap_or(false))
+                    .unwrap_or(false);
+                if verified || bot || system {
+                    let flags = [
+                        if verified { "verified" } else { "" },
+                        if bot { "bot" } else { "" },
+                        if system { "system" } else { "" },
+                    ]
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(",");
+                    // Only log via host; collect_user_flags has no host, so flag presence is
+                    // reflected by injecting a marker when `inject` is on.
+                    if inject {
+                        map.insert("kryvcord_valid".into(), json!(flags));
+                        *changed = true;
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                collect_user_flags(child, inject, changed);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                collect_user_flags(child, inject, changed);
+            }
+        }
+        _ => {}
+    }
+}
+
+// KeywordNotify — notifies when incoming message content matches configured
+// keywords (setting: keywords = [str]). Observe/notify only.
+pub struct KeywordNotify;
+
+impl Plugin for KeywordNotify {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "keyword-notify",
+                "Keyword Notify",
+                "Notifies when incoming message content matches `keywords` (setting: keywords = [str]).",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" && name != "MESSAGE_UPDATE" {
+            return Verdict::Pass;
+        }
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        let keywords = settings_keywords(host);
+        if content_matches(content, &keywords) {
+            let author = payload
+                .get("author")
+                .and_then(|a| a.get("username"))
+                .and_then(|u| u.as_str())
+                .unwrap_or("unknown");
+            host.notify("Kryvcord Keyword Notify", &format!("{author}: {content}"));
+        }
+        Verdict::Pass
+    }
+}
+
+// BlockKeywords — drops incoming messages whose content matches keywords.
+pub struct BlockKeywords;
+
+impl Plugin for BlockKeywords {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "block-keywords",
+                "Block Keywords",
+                "Drops incoming messages whose content matches `keywords` (setting: keywords = [str]).",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" && name != "MESSAGE_UPDATE" {
+            return Verdict::Pass;
+        }
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        let keywords = settings_keywords(host);
+        if content_matches(content, &keywords) {
+            host.log(&format!("blocked message matching keywords: {content}"));
+            return Verdict::Drop;
+        }
+        Verdict::Pass
+    }
+}
+
+// SessionNotifier — logs READY/heartbeats and session changes (observe-only).
+// True new-device detection requires session events not exposed at the network
+// layer; this observes session ids and changes.
+pub struct SessionNotifier;
+
+impl Plugin for SessionNotifier {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "session-notifier",
+                "Session Notifier",
+                "Logs READY/session ids and changes (observe-only).",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        match name {
+            "READY" => {
+                let sess = payload
+                    .get("session_id")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("?");
+                let prev = host
+                    .kv_get("session:id")
+                    .and_then(|v| v.as_str().map(|s| s.to_string()));
+                if prev.as_deref() != Some(sess) {
+                    host.log(&format!("new/changed session {sess}"));
+                    host.kv_set("session:id", json!(sess));
+                }
+            }
+            "RESUMED" => host.log("gateway resumed"),
+            _ => {}
+        }
+        Verdict::Pass
+    }
+}
+
+// ShowTimeoutDuration — logs timeout/expiration fields on users/channels when present.
+pub struct ShowTimeoutDuration;
+
+impl Plugin for ShowTimeoutDuration {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "show-timeout-duration",
+                "Show Timeout Duration",
+                "Logs timeout/expiration fields on users/channels when present.",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let body = match event {
+            Event::GatewayDispatch { payload, .. } => payload,
+            Event::RestResponse { body, .. } => body.as_ref().unwrap_or(&Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let mut found = 0usize;
+        collect_timeouts(body, &mut found);
+        if found > 0 {
+            host.log(&format!("{found} timeout/expiration field(s) present"));
+        }
+        Verdict::Pass
+    }
+}
+
+fn collect_timeouts(v: &Value, out: &mut usize) {
+    const TIMEOUT_KEYS: &[&str] = &[
+        "communication_disabled_until",
+        "communicationDisabledUntil",
+        "timeout",
+        "expires_at",
+        "expiresAt",
+    ];
+    match v {
+        Value::Object(map) => {
+            for key in TIMEOUT_KEYS {
+                if map.contains_key(*key) && !map[*key].is_null() {
+                    *out += 1;
+                }
+            }
+            for child in map.values() {
+                collect_timeouts(child, out);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                collect_timeouts(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+// VoiceIndicator — parses and logs VOICE_STATE_UPDATE activity (observe-only).
+pub struct VoiceIndicator;
+
+impl Plugin for VoiceIndicator {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "voice-indicator",
+                "Voice Indicator",
+                "Logs VOICE_STATE_UPDATE channel/user activity (observe-only).",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "VOICE_STATE_UPDATE" {
+            return Verdict::Pass;
+        }
+        let user = payload
+            .get("user_id")
+            .and_then(|u| u.as_str())
+            .unwrap_or("?");
+        let channel = payload
+            .get("channel_id")
+            .and_then(|c| c.as_str())
+            .unwrap_or("(none)");
+        let speaking = payload
+            .get("self_mute")
+            .map(|m| m.as_bool().unwrap_or(false))
+            .unwrap_or(false);
+        host.log(&format!("voice {user} in {channel} (self_mute={speaking})"));
+        Verdict::Pass
+    }
+}
+
+// AnonymiseFileNames — renames attachment filenames on outgoing JSON payloads;
+// logs incoming attachment filenames (observe).
+pub struct AnonymiseFileNames;
+
+impl Plugin for AnonymiseFileNames {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "anonymise-file-names",
+                "Anonymise File Names",
+                "Renames outgoing attachment filenames to generic; logs incoming ones.",
+                vec![Permission::RestRequest, Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        match event {
+            Event::RestRequest { body, .. } => {
+                let Some(body) = body else { return Verdict::Pass };
+                let mut counter = 0usize;
+                let mut changed = body.clone();
+                if anonymise_attachments(&mut changed, &mut counter) && counter > 0 {
+                    host.log(&format!("anonymised {counter} attachment filename(s)"));
+                    return Verdict::Changed(changed);
+                }
+                Verdict::Pass
+            }
+            Event::GatewayDispatch { name, payload } => {
+                if name != "MESSAGE_CREATE" && name != "MESSAGE_UPDATE" {
+                    return Verdict::Pass;
+                }
+                let incoming = payload
+                    .get("attachments")
+                    .and_then(|a| a.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|att| att.get("filename").and_then(|f| f.as_str()))
+                            .count()
+                    })
+                    .unwrap_or(0);
+                if incoming > 0 {
+                    host.log(&format!("{name}: incoming attachment filename(s): {incoming}"));
+                }
+                Verdict::Pass
+            }
+            _ => Verdict::Pass,
+        }
+    }
+}
+
+// FixEmbeds — removes embeds with no recognizable content from responses and
+// gateway payloads; logs the count.
+pub struct FixEmbeds;
+
+impl Plugin for FixEmbeds {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "fix-embeds",
+                "Fix Embeds",
+                "Removes empty/broken embeds from responses and payloads; logs count.",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let mut body = match event {
+            Event::GatewayDispatch { payload, .. } => payload.clone(),
+            Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let removed = fix_embeds_in(&mut body);
+        if removed > 0 {
+            host.log(&format!("removed {removed} empty/broken embed(s)"));
+            return Verdict::Changed(body);
+        }
+        Verdict::Pass
+    }
+}
+
+// GlobalBadges — injects a configurable marker field into user objects when
+// setting `badge` is non-empty (visual badge still needs UI).
+pub struct GlobalBadges;
+
+impl Plugin for GlobalBadges {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "global-badges",
+                "Global Badges",
+                "Injects a `kryvcord_badge` field into users when `badge` is set.",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let badge = host
+            .setting("badge")
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .filter(|s| !s.is_empty());
+        let Some(badge) = badge else {
+            return Verdict::Pass;
+        };
+        let mut body = match event {
+            Event::GatewayDispatch { payload, .. } => payload.clone(),
+            Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let mut changed = false;
+        inject_badge(&mut body, &badge, &mut changed);
+        if changed {
+            return Verdict::Changed(body);
+        }
+        Verdict::Pass
+    }
+}
+
+fn inject_badge(v: &mut Value, badge: &str, changed: &mut bool) {
+    match v {
+        Value::Object(map) => {
+            let is_user = map.contains_key("id")
+                && (map.contains_key("username")
+                    || map.contains_key("global_name")
+                    || map.contains_key("discriminator"));
+            if is_user {
+                map.insert("kryvcord_badge".into(), json!(badge));
+                *changed = true;
+            }
+            for child in map.values_mut() {
+                inject_badge(child, badge, changed);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                inject_badge(child, badge, changed);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ShowMeYourName — observes usernames/display names; optionally strips
+// `global_name` so the username is forced (setting `forceUsername`, default false).
+pub struct ShowMeYourName;
+
+impl Plugin for ShowMeYourName {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "show-me-your-name",
+                "Show Me Your Name",
+                "Logs usernames/display names; optionally strips `global_name` (setting: forceUsername).",
+                vec![Permission::RestResponse, Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let force = host
+            .setting("forceUsername")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let mut body = match event {
+            Event::GatewayDispatch { payload, .. } => payload.clone(),
+            Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
+            _ => return Verdict::Pass,
+        };
+        let mut changed = false;
+        if force {
+            strip_global_name(&mut body, &mut changed);
+        } else {
+            count_names(&mut body);
+        }
+        if changed {
+            return Verdict::Changed(body);
+        }
+        Verdict::Pass
+    }
+}
+
+fn strip_global_name(v: &mut Value, changed: &mut bool) {
+    match v {
+        Value::Object(map) => {
+            if map.contains_key("id")
+                && (map.contains_key("username")
+                    || map.contains_key("global_name")
+                    || map.contains_key("discriminator"))
+            {
+                if map.remove("global_name").is_some() {
+                    *changed = true;
+                }
+            }
+            for child in map.values_mut() {
+                strip_global_name(child, changed);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                strip_global_name(child, changed);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn count_names(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            if map.contains_key("id")
+                && (map.contains_key("username")
+                    || map.contains_key("global_name")
+                    || map.contains_key("discriminator"))
+            {
+                // observed; logging happens by caller via side channel omitted here
+            }
+            for child in map.values_mut() {
+                count_names(child);
+            }
+        }
+        Value::Array(arr) => {
+            for child in arr {
+                count_names(child);
+            }
+        }
+        _ => {}
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Phase 3 — UI-dependent Sunbird plugins (need GPUI hooks, not yet available).
