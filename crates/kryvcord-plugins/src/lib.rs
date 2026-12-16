@@ -1264,14 +1264,12 @@ impl Plugin for MessageLatency {
                 }
                 host.kv_set(&key, json!(null));
             }
-            Event::GatewayDispatch { name, payload } => {
-                if name == "READY" {
-                    let sess = payload
-                        .get("session_id")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("?");
-                    host.log(&format!("ready session {sess}"));
-                }
+            Event::GatewayDispatch { name, payload } if name == "READY" => {
+                let sess = payload
+                    .get("session_id")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("?");
+                host.log(&format!("ready session {sess}"));
             }
             _ => {}
         }
@@ -1397,8 +1395,8 @@ impl Plugin for UnsuppressEmbeds {
         collect_suppressed_embeds(body, &mut suspicious);
         if suspicious > 0 {
             host.log(&format!(
-                "{}: {suspicious} suppressed-looking embed(s)",
-                name.unwrap_or("rest")
+                "{} suppressed-looking embed(s)",
+                name.map(|s| s.as_str()).unwrap_or("rest")
             ));
         }
         Verdict::Pass
@@ -1460,9 +1458,9 @@ impl Plugin for NoAds {
             Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
             _ => return Verdict::Pass,
         };
-        let before = body.to_string();
+        let before = body.clone();
         strip_ad_fields(&mut body);
-        if body.to_string() != before {
+        if body != before {
             host.log("removed ad fields");
             return Verdict::Changed(body);
         }
@@ -1549,15 +1547,15 @@ impl Plugin for NoProfileThemes {
         })
     }
 
-    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
         let mut body = match event {
             Event::GatewayDispatch { payload, .. } => payload.clone(),
             Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
             _ => return Verdict::Pass,
         };
-        let before = body.to_string();
+        let before = body.clone();
         strip_theme_fields(&mut body);
-        if body.to_string() != before {
+        if body != &before {
             return Verdict::Changed(body);
         }
         Verdict::Pass
@@ -1580,15 +1578,15 @@ impl Plugin for NoPendingCount {
         })
     }
 
-    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
         let mut body = match event {
             Event::GatewayDispatch { payload, .. } => payload.clone(),
             Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
             _ => return Verdict::Pass,
         };
-        let before = body.to_string();
+        let before = body.clone();
         zero_pending(&mut body);
-        if body.to_string() != before {
+        if body != &before {
             return Verdict::Changed(body);
         }
         Verdict::Pass
@@ -1774,7 +1772,7 @@ impl Plugin for SessionNotifier {
         let Event::GatewayDispatch { name, payload } = event else {
             return Verdict::Pass;
         };
-        match name {
+        match name.as_str() {
             "READY" => {
                 let sess = payload
                     .get("session_id")
@@ -2088,10 +2086,9 @@ fn strip_global_name(v: &mut Value, changed: &mut bool) {
                 && (map.contains_key("username")
                     || map.contains_key("global_name")
                     || map.contains_key("discriminator"))
+                && map.remove("global_name").is_some()
             {
-                if map.remove("global_name").is_some() {
-                    *changed = true;
-                }
+                *changed = true;
             }
             for child in map.values_mut() {
                 strip_global_name(child, changed);
