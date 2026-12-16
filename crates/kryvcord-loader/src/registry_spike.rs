@@ -353,11 +353,16 @@ mod runtime {
         v
     }
 
-    /// Run the spike. `log` receives one line per finding; every failure
-    /// path logs and returns (fail-soft).
-    pub fn run_spike(log: &dyn Fn(&str)) {
-        if std::env::var_os("KRYVCORD_DISABLE_REGISTRY_SPIKE").is_some() {
-            log("registry-spike: disabled via KRYVCORD_DISABLE_REGISTRY_SPIKE");
+    /// Run the spike. `log` receives one line per finding; `config`
+    /// controls spike enablement. Every failure path logs and returns
+    /// (fail-soft).
+    pub fn run_spike(log: &dyn Fn(&str), config: &Config) {
+        if !config.theme_mutation && !config.settings_hook_spike {
+            log("registry-spike: disabled (enable theme_mutation or settings_hook_spike in config.json)");
+            return;
+        }
+        if !config.theme_mutation {
+            log("registry-spike: theme mutation disabled (set theme_mutation=true in config.json to enable)");
             return;
         }
         let build = super::super::hooks::BuildInfo::current();

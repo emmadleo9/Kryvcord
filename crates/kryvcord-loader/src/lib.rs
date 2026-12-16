@@ -16,7 +16,7 @@ use std::io::Write;
 use std::sync::{Mutex, OnceLock};
 
 use kryvcord_core::shared_registry::shared_registry;
-use kryvcord_core::{config_dir, Registry};
+use kryvcord_core::{config_dir, Config, Registry};
 use kryvcord_plugins::register_builtins;
 
 static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
@@ -77,9 +77,9 @@ fn init_inner() {
             ));
         }
     }
-    registry_spike::run_spike(&log_line);
-    settings_spike::run_spike(&log_line);
-    settings_page::run_settings_page_injection(&log_line);
+    registry_spike::run_spike(&log_line, &reg.config());
+    settings_spike::run_spike(&log_line, &reg.config());
+    settings_page::run_settings_page_injection(&log_line, &reg.config());
 
     // Subscribe to config changes from proxy/CLI
     let mut rx = subscribe_config_changes();

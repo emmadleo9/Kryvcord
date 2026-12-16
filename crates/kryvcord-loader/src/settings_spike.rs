@@ -149,13 +149,14 @@ mod runtime {
         original(a1, a2, a3, a4)
     }
 
-    /// Install the log-only hook if all gates pass. Every failure path
-    /// logs and returns (fail-soft).
-    pub fn run_spike(log: &dyn Fn(&str)) {
-        if std::env::var_os("KRYVCORD_SETTINGS_HOOK_SPIKE").is_none() {
-            log("settings-spike: disabled (set KRYVCORD_SETTINGS_HOOK_SPIKE=1 to enable)");
-            return;
-        }
+/// Run the log-only hook spike. Gated by `config.settings_hook_spike`
+/// (default off) plus the pinned-build fingerprint check. Every failure
+/// path logs and returns (fail-soft).
+pub fn run_spike(log: &dyn Fn(&str), config: &kryvcord_core::Config) {
+    if !config.settings_hook_spike {
+        log("settings-spike: disabled (set settings_hook_spike=true in config.json to enable)");
+        return;
+    }
         let build = super::super::hooks::BuildInfo::current();
         let Some(pinned) = build.pinned() else {
             log("settings-spike: build not pinned/fingerprinted, skipping");
