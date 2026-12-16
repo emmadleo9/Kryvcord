@@ -460,13 +460,13 @@ mod runtime {
         }
 
         // Mutation is default-on (live-verified step 12): calibration +
-        // config-selected custom theme gate it; opt out with
-        // KRYVCORD_DISABLE_THEME_MUTATION=1.
+        // config-selected custom theme gate it; opt out by setting
+        // theme_mutation=false in config.json.
         let mut mutated = false;
-        if theme_mutation_enabled(std::env::var_os("KRYVCORD_DISABLE_THEME_MUTATION").is_some()) {
+        if config.theme_mutation {
             mutated = apply_selected_theme(base, &layout, &entries, &ptrs, &calibration, log);
         } else {
-            log("registry-spike: theme mutation disabled via KRYVCORD_DISABLE_THEME_MUTATION");
+            log("registry-spike: theme mutation disabled (set theme_mutation=true in config.json to enable)");
         }
         if mutated {
             log("registry-spike: done (theme mutation applied; see lines above)");
@@ -672,7 +672,7 @@ mod runtime {
 pub use runtime::run_spike;
 
 #[cfg(not(windows))]
-pub fn run_spike(log: &dyn Fn(&str)) {
+pub fn run_spike(log: &dyn Fn(&str), _config: &Config) {
     log("registry-spike: windows-only, skipping");
 }
 
