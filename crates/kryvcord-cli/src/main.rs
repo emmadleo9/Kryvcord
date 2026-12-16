@@ -23,10 +23,11 @@ USAGE:\n\
     Check Phoenix install, CA status, and build artifacts.\n\
   kryvcord ca\n\
     [mitm-experimental only, OFF by default] Generate/load the per-install local CA.\n\
-  kryvcord plugins [list|enable <id>|disable <id>|allow-mutation <id>|deny-mutation <id>]\n\
+  kryvcord plugins [list|enable <id>|disable <id>|allow-mutation <id>|deny-mutation <id>|search <query>]\n\
     List built-in plugins or toggle them (persisted in config.json).\n\
     Enabling lets a plugin observe only: mutation (Changed/Drop/Reply)\n\
     requires the explicit per-plugin opt-in `allow-mutation` (default deny).\n\
+    `search <query>` filters plugins by id, name, or description (case-insensitive).\n\
   kryvcord themes [list|show <name>|set <name>|clear|import <.theme.css>]\n\
     List/show/select local themes (JSON files in <config dir>/themes).\n\
     v0.1 stores the selection locally only: applying a theme to the\n\
@@ -406,8 +407,43 @@ fn cmd_plugins(args: &[String]) -> Result<(), String> {
                 Err(format!("unknown plugin id: {id}"))
             }
         }
+        Some("search") => {
+            let query = args.get(1).ok_or_else(|| {
+                "usage: kryvcord plugins search <query>".to_string()
+            })?;
+            let q = query.to_ascii_lowercase();
+            let mut found = false;
+            for manifest in registry.manifests() {
+                let haystack = format!("{} {} {}", manifest.id, manifest.name, manifest.description)
+                    .to_ascii_lowercase();
+                if haystack.contains(&q) {
+                    found = true;
+                    let enabled = registry.is_enabled(&manifest.id).unwrap_or(false);
+                    let mutate = registry.is_mutation_allowed(&manifest.id).unwrap_or(false);
+                    println!(
+                        "[{}] {:<16} {:<18} default={} mutate={}  {}\n     {}",
+                        if enabled { "x" } else { " " },
+                        manifest.id,
+                        manifest.name,
+                        manifest.enabled_by_default,
+                        if mutate { "allow" } else { "deny" },
+                        manifest
+                            .permissions
+                            .iter()
+                            .map(|p| format!("{:?}", p))
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        manifest.description
+                    );
+                }
+            }
+            if !found {
+                println!("no plugins matched '{query}'");
+            }
+            Ok(())
+        }
         Some(other) => Err(format!(
-            "unknown plugins subcommand: {other} (try list|enable <id>|disable <id>|allow-mutation <id>|deny-mutation <id>)"
+            "unknown plugins subcommand: {other} (try list|enable <id>|disable <id>|allow-mutation <id>|deny-mutation <id>|search <query>)"
         )),
     }
 }
