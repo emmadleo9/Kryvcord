@@ -33,6 +33,18 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(AddAttachments));
     registry.register(Box::new(MessageClickActions));
     registry.register(Box::new(ComposerSelect));
+    registry.register(Box::new(ImageZoom));
+    registry.register(Box::new(PinDMs));
+    registry.register(Box::new(SpotifyControls));
+    registry.register(Box::new(QuestMaster));
+    registry.register(Box::new(AlwaysAnimate));
+    registry.register(Box::new(ShowHiddenChannels));
+    registry.register(Box::new(MemberCount));
+    registry.register(Box::new(TypingIndicator));
+    registry.register(Box::new(ReadAllNotificationsButton));
+    registry.register(Box::new(FriendsSince));
+    registry.register(Box::new(PlatformIndicators));
+    registry.register(Box::new(Decor));
 }
 
 fn manifest(id: &str, name: &str, description: &str, permissions: Vec<Permission>) -> Manifest {
@@ -833,6 +845,229 @@ impl Plugin for ViewRaw {
 }
 
 // ---------------------------------------------------------------------------
+// Impossible-on-network plugins — UI/composer features that need Phoenix
+// GPUI hooks (which don't exist yet). Observation only at the network layer.
+// Every one fails small: no mutation, no crash, log-free pass-through.
+// ---------------------------------------------------------------------------
+
+pub struct QuickReply;
+pub struct QuickMention;
+pub struct FakeNitro;
+pub struct PermissionsViewer;
+pub struct ShikiCodeblocks;
+pub struct CtrlEnterSend;
+pub struct NoTypingAnimation;
+pub struct AddAttachments;
+pub struct MessageClickActions;
+pub struct ComposerSelect;
+
+macro_rules! impossible_plugin {
+    ($type:ty, $id:literal, $name:literal, $desc:literal, $perm:expr) => {
+        impl Plugin for $type {
+            fn manifest(&self) -> &Manifest {
+                static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+                MANIFEST.get_or_init(|| manifest($id, $name, $desc, $perm))
+            }
+
+            fn on_event(&mut self, _host: &mut dyn Host, _event: &Event) -> Verdict {
+                // Network layer cannot touch composer/rendering UI.
+                Verdict::Pass
+            }
+        }
+    };
+}
+
+impossible_plugin!(
+    QuickReply,
+    "quick-reply",
+    "Quick Reply",
+    "Inserts a reply composer via a GPUI keybind hook — needs a composer locator that does not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    QuickMention,
+    "quick-mention",
+    "Quick Mention",
+    "Inserts a mention into the composer via GPUI — needs a composer locator that does not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    FakeNitro,
+    "fake-nitro",
+    "Fake Nitro",
+    "Client-side emoji/sticker substitution — needs emoji-picker/composer UI hooks that do not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    PermissionsViewer,
+    "permissions-viewer",
+    "Permissions Viewer",
+    "Renders channel permission matrices in the client UI — needs a GPUI surface that does not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    ShikiCodeblocks,
+    "shiki-codeblocks",
+    "Shiki Codeblocks",
+    "Syntax-highlights code blocks in message rendering — Phoenix GPUI has no CSS/DOM surface for it yet.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    CtrlEnterSend,
+    "ctrl-enter-send",
+    "Ctrl+Enter Send",
+    "Composer keybind behavior — UI-layer only, no network-layer hook exists.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    NoTypingAnimation,
+    "no-typing-animation",
+    "No Typing Animation",
+    "Animates the typing-indicator UI — rendering-only, impossible at network layer.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    AddAttachments,
+    "add-attachments",
+    "Add Attachments",
+    "File picking/upload construction lives in the composer/UI — proxy only sees JSON.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    MessageClickActions,
+    "message-click-actions",
+    "Message Click Actions",
+    "Click handling is client UI — no locator exists yet.",
+    vec![Permission::GatewayDispatch]
+);
+impossible_plugin!(
+    ComposerSelect,
+    "composer-select",
+    "Composer Select",
+    "Composer component selection is UI-layer only.",
+    vec![Permission::GatewayDispatch]
+);
+
+// ---------------------------------------------------------------------------
+// Phase 3 — UI plugins (need GPUI hooks, not yet available).
+// Observation-only at the network layer; each fails small (pass-through).
+// ---------------------------------------------------------------------------
+
+pub struct ImageZoom;
+pub struct PinDMs;
+pub struct SpotifyControls;
+pub struct QuestMaster;
+pub struct AlwaysAnimate;
+pub struct ShowHiddenChannels;
+pub struct MemberCount;
+pub struct TypingIndicator;
+pub struct ReadAllNotificationsButton;
+pub struct FriendsSince;
+pub struct PlatformIndicators;
+pub struct Decor;
+
+macro_rules! ui_plugin {
+    ($type:ty, $id:literal, $name:literal, $desc:literal, $perm:expr) => {
+        impl Plugin for $type {
+            fn manifest(&self) -> &Manifest {
+                static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+                MANIFEST.get_or_init(|| manifest($id, $name, $desc, $perm))
+            }
+
+            fn on_event(&mut self, _host: &mut dyn Host, _event: &Event) -> Verdict {
+                // UI plugins need GPUI hooks; pass-through at network layer.
+                Verdict::Pass
+            }
+        }
+    };
+}
+
+ui_plugin!(
+    ImageZoom,
+    "image-zoom",
+    "Image Zoom",
+    "Zooms images inline — needs message-render surface hooks that do not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    PinDMs,
+    "pin-dms",
+    "Pin DMs",
+    "Pins direct-message threads — needs GPUI surface access that does not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    SpotifyControls,
+    "spotify-controls",
+    "Spotify Controls",
+    "Adds Spotify playback controls to the client UI — needs a GPUI panel that does not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    QuestMaster,
+    "quest-master",
+    "Quest Master",
+    "Tracks Discord quests locally — needs quest-event parsing and a UI surface.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    AlwaysAnimate,
+    "always-animate",
+    "Always Animate",
+    "Forces animated emoji/sticker playback — needs rendering hooks that do not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    ShowHiddenChannels,
+    "show-hidden-channels",
+    "Show Hidden Channels",
+    "Reveals hidden channels in the server list — needs UI-tree hooks that do not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    MemberCount,
+    "member-count",
+    "Member Count",
+    "Shows member counts in channel/sidebar — needs UI-tree hooks that do not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    TypingIndicator,
+    "typing-indicator",
+    "Typing Indicator",
+    "Custom typing-indicator UI — needs composer/canvas hooks that do not exist yet.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    ReadAllNotificationsButton,
+    "read-all-notifications-button",
+    "Read All Notifications Button",
+    "Adds a mark-all-read button — needs a notification-center UI surface.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    FriendsSince,
+    "friends-since",
+    "Friends Since",
+    "Shows friendship dates on user profiles — needs profile-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    PlatformIndicators,
+    "platform-indicators",
+    "Platform Indicators",
+    "Shows device/platform badges next to users — needs presence-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+ui_plugin!(
+    Decor,
+    "decor",
+    "Decor / Profile Customization",
+    "Client-side profile decoration (colors, badges) — needs profile-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+
+// ---------------------------------------------------------------------------
 // Word Count — append a word count to long incoming messages (local view).
 // ---------------------------------------------------------------------------
 
@@ -1547,5 +1782,102 @@ mod tests {
         assert_eq!(p.on_event(&mut host, &ev), Verdict::Pass);
         assert!(host.notifications.is_empty());
         assert!(host.logs.is_empty());
+    }
+
+    #[test]
+    fn impossible_plugins_pass_through_and_never_mutate() {
+        let plugins: Vec<(&str, Box<dyn Plugin>)> = vec![
+            ("quick-reply", Box::new(QuickReply)),
+            ("quick-mention", Box::new(QuickMention)),
+            ("fake-nitro", Box::new(FakeNitro)),
+            ("permissions-viewer", Box::new(PermissionsViewer)),
+            ("shiki-codeblocks", Box::new(ShikiCodeblocks)),
+            ("ctrl-enter-send", Box::new(CtrlEnterSend)),
+            ("no-typing-animation", Box::new(NoTypingAnimation)),
+            ("add-attachments", Box::new(AddAttachments)),
+            ("message-click-actions", Box::new(MessageClickActions)),
+            ("composer-select", Box::new(ComposerSelect)),
+        ];
+        let msg_event = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "hello", "author": {"bot": false}}),
+        };
+        let typing_event = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/typing".into(),
+            headers: vec![],
+            body: None,
+        };
+        for (id, mut p) in plugins {
+            assert_eq!(
+                p.on_event(&mut NoHost, &msg_event),
+                Verdict::Pass,
+                "{id} must not mutate message events"
+            );
+            assert_eq!(
+                p.on_event(&mut NoHost, &typing_event),
+                Verdict::Pass,
+                "{id} must not mutate typing events"
+            );
+        }
+        // Spot-check ids.
+        assert_eq!(QuickReply.manifest().id, "quick-reply");
+        assert_eq!(QuickMention.manifest().id, "quick-mention");
+        assert_eq!(FakeNitro.manifest().id, "fake-nitro");
+        assert_eq!(PermissionsViewer.manifest().id, "permissions-viewer");
+        assert_eq!(ShikiCodeblocks.manifest().id, "shiki-codeblocks");
+        assert_eq!(CtrlEnterSend.manifest().id, "ctrl-enter-send");
+        assert_eq!(NoTypingAnimation.manifest().id, "no-typing-animation");
+        assert_eq!(AddAttachments.manifest().id, "add-attachments");
+        assert_eq!(MessageClickActions.manifest().id, "message-click-actions");
+        assert_eq!(ComposerSelect.manifest().id, "composer-select");
+    }
+
+    #[test]
+    fn ui_plugins_pass_through_at_network_layer() {
+        let plugins: Vec<(&str, Box<dyn Plugin>)> = vec![
+            ("image-zoom", Box::new(ImageZoom)),
+            ("pin-dms", Box::new(PinDMs)),
+            ("spotify-controls", Box::new(SpotifyControls)),
+            ("quest-master", Box::new(QuestMaster)),
+            ("always-animate", Box::new(AlwaysAnimate)),
+            ("show-hidden-channels", Box::new(ShowHiddenChannels)),
+            ("member-count", Box::new(MemberCount)),
+            ("typing-indicator", Box::new(TypingIndicator)),
+            (
+                "read-all-notifications-button",
+                Box::new(ReadAllNotificationsButton),
+            ),
+            ("friends-since", Box::new(FriendsSince)),
+            ("platform-indicators", Box::new(PlatformIndicators)),
+            ("decor", Box::new(Decor)),
+        ];
+        let msg_event = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "hello", "author": {"bot": false}}),
+        };
+        for (id, mut p) in plugins {
+            assert_eq!(
+                p.on_event(&mut NoHost, &msg_event),
+                Verdict::Pass,
+                "{id} must pass through at network layer"
+            );
+        }
+        // Spot-check ids.
+        assert_eq!(ImageZoom.manifest().id, "image-zoom");
+        assert_eq!(PinDMs.manifest().id, "pin-dms");
+        assert_eq!(SpotifyControls.manifest().id, "spotify-controls");
+        assert_eq!(QuestMaster.manifest().id, "quest-master");
+        assert_eq!(AlwaysAnimate.manifest().id, "always-animate");
+        assert_eq!(ShowHiddenChannels.manifest().id, "show-hidden-channels");
+        assert_eq!(MemberCount.manifest().id, "member-count");
+        assert_eq!(TypingIndicator.manifest().id, "typing-indicator");
+        assert_eq!(
+            ReadAllNotificationsButton.manifest().id,
+            "read-all-notifications-button"
+        );
+        assert_eq!(FriendsSince.manifest().id, "friends-since");
+        assert_eq!(PlatformIndicators.manifest().id, "platform-indicators");
+        assert_eq!(Decor.manifest().id, "decor");
     }
 }

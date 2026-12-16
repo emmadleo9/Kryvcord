@@ -31,32 +31,45 @@ without the explicit per-plugin opt-in
 | TextReplace | `text-replace` | Done | User find/replace rules on outgoing message text. |
 | NoReplyMention | `no-reply-mention` | Done | Sets `allowed_mentions.replied_user=false` on outgoing replies. |
 | ReplyTimestamp | `reply-timestamp` | Partial | Annotates replies with a timestamp subtext locally; hover UI needs UI layer. |
-| QuickReply | — | Impossible (network) | Needs a composer keybind hook; no GPUI composer locator exists yet. |
-| QuickMention | — | Impossible (network) | Needs composer mention insertion; UI-layer blocked. |
+| QuickReply | `quick-reply` | Impossible (network) | Needs a composer keybind hook; no GPUI composer locator exists yet. Registered as pass-through stub. |
+| QuickMention | `quick-mention` | Impossible (network) | Needs composer mention insertion; UI-layer blocked. Registered as pass-through stub. |
 | RelationshipNotifier | `relationship-notifier` | Done | Notifies on friend presence/status changes via gateway events. |
 | GameActivityToggle | `game-activity-toggle` | Done | Strips `activities` from outgoing presence updates. |
 | Unindent | `unindent` | Done | Removes leading indentation from outgoing message lines. |
-| FakeNitro | — | Impossible (network) | Emoji/sticker substitution is client-side rendering; needs composer/emoji-picker UI hooks. |
-| PermissionsViewer | — | Impossible (network) | Renders channel permission matrices in the client UI; needs a GPUI surface. |
+| FakeNitro | `fake-nitro` | Impossible (network) | Emoji/sticker substitution is client-side rendering; needs composer/emoji-picker UI hooks. Registered as pass-through stub. |
+| PermissionsViewer | `permissions-viewer` | Impossible (network) | Renders channel permission matrices in the client UI; needs a GPUI surface. Registered as pass-through stub. |
 | ViewRaw | `view-raw` | Done | Logs sanitized gateway payloads locally for debugging. |
-| Translate | — | Planned | Needs a user-configured translation provider; the plugin host has no HTTP access by design. |
-| ShikiCodeblocks | — | Impossible (network) | Code highlighting is message rendering; Phoenix GPUI has no CSS/DOM surface for it. |
-| CtrlEnterSend | — | Impossible (network) | Keybind behavior lives in the composer; UI-layer blocked. |
+| Translate | `translate` | Planned | Observe-only until a translation provider is configured AND the host grants network permission (not available in v0.1). Registered as pass-through stub. |
+| ShikiCodeblocks | `shiki-codeblocks` | Impossible (network) | Code highlighting is message rendering; Phoenix GPUI has no CSS/DOM surface for it. Registered as pass-through stub. |
+| CtrlEnterSend | `ctrl-enter-send` | Impossible (network) | Keybind behavior lives in the composer; UI-layer blocked. Registered as pass-through stub. |
 | TypingTweaks | `typing-tweaks` | Done | Throttles outgoing typing indicators (per-channel, setting: minIntervalSec). |
-| NoTypingAnimation | — | Impossible (network) | Animates the typing-indicator UI; rendering-only. |
-| AddAttachments | — | Impossible (network) | File picking/upload construction lives in the composer/UI; proxy only sees JSON. |
-| MessageClickActions | — | Impossible (network) | Click handling is client UI; no locator yet. |
-| ComposerSelect | — | Impossible (network) | Composer component selection is UI-layer only. |
+| NoTypingAnimation | `no-typing-animation` | Impossible (network) | Animates the typing-indicator UI; rendering-only. Registered as pass-through stub. |
+| AddAttachments | `add-attachments` | Impossible (network) | File picking/upload construction lives in the composer/UI; proxy only sees JSON. Registered as pass-through stub. |
+| MessageClickActions | `message-click-actions` | Impossible (network) | Click handling is client UI; no locator yet. Registered as pass-through stub. |
+| ComposerSelect | `composer-select` | Impossible (network) | Composer component selection is UI-layer only. Registered as pass-through stub. |
 
 ## Phase 3 — UI plugins
 
-All UI plugins are **Planned** pending per-build GPUI locators (the
-loader currently has theme/settings spikes for the pinned build only;
-a missing locator disables that one feature and never crashes Phoenix):
-ImageZoom, PinDMs, SpotifyControls, QuestMaster, AlwaysAnimate,
-ShowHiddenChannels, MemberCount, TypingIndicator,
-ReadAllNotificationsButton, FriendsSince, PlatformIndicators,
-Decor / profile customization (client-side only).
+All UI plugins need per-build GPUI locators that do not exist yet. They are
+registered as pass-through stubs at the network layer (fail small: pass
+traffic through unchanged, log nothing). Each is **Planned** pending the
+in-process UI layer; a missing locator disables that one feature and never
+crashes Phoenix.
+
+| Plugin | Kryvcord id | Status | Notes |
+|---|---|---|---|
+| ImageZoom | `image-zoom` | Planned | Zooms images inline — needs message-render surface hooks. |
+| PinDMs | `pin-dms` | Planned | Pins direct-message threads — needs GPUI surface access. |
+| SpotifyControls | `spotify-controls` | Planned | Adds Spotify playback controls to the client UI — needs a GPUI panel. |
+| QuestMaster | `quest-master` | Planned | Tracks Discord quests locally — needs quest-event parsing and UI surface. |
+| AlwaysAnimate | `always-animate` | Planned | Forces animated emoji/sticker playback — needs rendering hooks. |
+| ShowHiddenChannels | `show-hidden-channels` | Planned | Reveals hidden channels in the server list — needs UI-tree hooks. |
+| MemberCount | `member-count` | Planned | Shows member counts in channel/sidebar — needs UI-tree hooks. |
+| TypingIndicator | `typing-indicator` | Planned | Custom typing-indicator UI — needs composer/canvas hooks. |
+| ReadAllNotificationsButton | `read-all-notifications-button` | Planned | Adds a mark-all-read button — needs notification-center UI surface. |
+| FriendsSince | `friends-since` | Planned | Shows friendship dates on user profiles — needs profile-render hooks. |
+| PlatformIndicators | `platform-indicators` | Planned | Shows device/platform badges next to users — needs presence-render hooks. |
+| Decor | `decor` | Planned | Client-side profile decoration (colors, badges) — needs profile-render hooks. |
 
 ## Built-in extras (Kryvcord originals)
 
