@@ -46,6 +46,18 @@ pub struct Config {
     /// not exist yet, so this currently has no visible effect.
     #[serde(default)]
     pub theme: Option<String>,
+    /// Enable the settings-wrapper log-only inline hook spike (pinned
+    /// build only, fingerprint-verified). Default off.
+    #[serde(default)]
+    pub settings_hook_spike: bool,
+    /// Enable the settings-page render detour spike (pinned build only,
+    /// fingerprint-verified). Default off.
+    #[serde(default)]
+    pub settings_page_injection: bool,
+    /// Enable theme registry color mutation spike (pinned build only,
+    /// fingerprint-verified). Default on; disable with false.
+    #[serde(default = "default_true")]
+    pub theme_mutation: bool,
 }
 
 impl Config {
