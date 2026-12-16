@@ -24,7 +24,7 @@
 //! `KRYVCORD_THEME_MUTATION=1` is accepted and ignored). Disable the
 //! whole spike with `KRYVCORD_DISABLE_REGISTRY_SPIKE=1`.
 
-use kryvcord_core::builds::ThemeRegistryLayout;
+use kryvcord_core::{builds::ThemeRegistryLayout, Config};
 
 /// `get()` prologue prefix in the pinned build (9 bytes, disp32 excluded):
 /// `push rbx; sub rsp,0x20; mov ebx,ecx; mov eax,[rip+disp]`.

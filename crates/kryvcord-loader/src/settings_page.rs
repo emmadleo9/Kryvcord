@@ -20,6 +20,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use kryvcord_core::Config;
+
 #[cfg(windows)]
 mod runtime {
     use super::*;
@@ -136,8 +138,13 @@ mod runtime {
         out
     }
 
-    pub fn run_settings_page_injection(log: &dyn Fn(&str)) {
-        // Gate 1: Only run on pinned build with settings layout
+    pub fn run_settings_page_injection(log: &dyn Fn(&str), config: &Config) {
+        // Gate 1: Config opt-in
+        if !config.settings_page_injection {
+            log("settings-page: disabled (set settings_page_injection=true in config.json to enable)");
+            return;
+        }
+        // Gate 2: Only run on pinned build with settings layout
         let build = crate::hooks::BuildInfo::current();
         let Some(pinned) = build.pinned() else {
             log("settings-page: build not pinned, skipping");
@@ -147,14 +154,6 @@ mod runtime {
             log("settings-page: no settings layout for pinned build, skipping");
             return;
         };
-
-        // Gate 2: Opt-in only (for now, until fully verified)
-        if std::env::var_os("KRYVCORD_SETTINGS_PAGE_INJECTION").is_none() {
-            log("settings-page: disabled (set KRYVCORD_SETTINGS_PAGE_INJECTION=1 to enable)");
-            return;
-        }
-
-        log("settings-page: attempting render function hook injection");
 
         let base = unsafe { GetModuleHandleW(std::ptr::null()) } as u64;
         if base == 0 {
@@ -256,6 +255,6 @@ mod runtime {
 pub use runtime::run_settings_page_injection;
 
 #[cfg(not(windows))]
-pub fn run_settings_page_injection(log: &dyn Fn(&str)) {
+pub fn run_settings_page_injection(log: &dyn Fn(&str), _config: &Config) {
     log("settings-page: windows-only, skipping");
 }
