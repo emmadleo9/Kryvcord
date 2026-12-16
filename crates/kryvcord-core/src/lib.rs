@@ -60,6 +60,10 @@ pub struct Config {
     pub theme_mutation: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Config {
     pub fn load(path: &Path) -> Config {
         match std::fs::read_to_string(path) {
