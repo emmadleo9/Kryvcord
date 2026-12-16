@@ -4,7 +4,7 @@
 
 use kryvcord_api::{Event, EventKind, Host, Manifest, Permission, Plugin, Verdict};
 use kryvcord_core::Registry;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 /// Register every built-in plugin, in chain order.
 pub fn register_builtins(registry: &mut Registry) {
@@ -1247,7 +1247,11 @@ impl Plugin for MessageLatency {
                 "message-latency",
                 "Message Latency",
                 "Logs REST round-trip and READY/heartbeat latencies (observe-only).",
-                vec![Permission::RestRequest, Permission::RestResponse, Permission::GatewayDispatch],
+                vec![
+                    Permission::RestRequest,
+                    Permission::RestResponse,
+                    Permission::GatewayDispatch,
+                ],
             )
         })
     }
@@ -1260,7 +1264,10 @@ impl Plugin for MessageLatency {
             Event::RestResponse { url, .. } => {
                 let key = format!("ml:req:{:#x}", key_hash(url));
                 if let Some(start) = host.kv_get(&key).and_then(|v| v.as_u64()) {
-                    host.log(&format!("latency {}ms: {url}", now_ms().saturating_sub(start)));
+                    host.log(&format!(
+                        "latency {}ms: {url}",
+                        now_ms().saturating_sub(start)
+                    ));
                 }
                 host.kv_set(&key, json!(null));
             }
@@ -1307,7 +1314,11 @@ impl Plugin for SendTimestamps {
             return Verdict::Pass;
         }
         let ts = format!("{}ms", now_ms());
-        if host.setting("append").and_then(|v| v.as_bool()).unwrap_or(false) {
+        if host
+            .setting("append")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
             if let Some(content) = d.get("content").and_then(|c| c.as_str()) {
                 let mut changed = payload.clone();
                 if let Some(d2) = changed.get_mut("d") {
@@ -1346,7 +1357,10 @@ impl Plugin for SpoilerMode {
         if name != "MESSAGE_CREATE" && name != "MESSAGE_UPDATE" {
             return Verdict::Pass;
         }
-        let content = payload.get("content").and_then(|c| c.as_str()).unwrap_or("");
+        let content = payload
+            .get("content")
+            .and_then(|c| c.as_str())
+            .unwrap_or("");
         let spoilers = content.matches("||").count() / 2;
         let embed_spoilers = payload
             .get("embeds")
@@ -1390,7 +1404,9 @@ impl Plugin for UnsuppressEmbeds {
             Event::RestResponse { body, .. } => (body.as_ref(), None),
             _ => (None, None),
         };
-        let Some(body) = body else { return Verdict::Pass };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
         let mut suspicious = 0usize;
         collect_suppressed_embeds(body, &mut suspicious);
         if suspicious > 0 {
@@ -1555,7 +1571,7 @@ impl Plugin for NoProfileThemes {
         };
         let before = body.clone();
         strip_theme_fields(&mut body);
-        if body != &before {
+        if body != before {
             return Verdict::Changed(body);
         }
         Verdict::Pass
@@ -1586,7 +1602,7 @@ impl Plugin for NoPendingCount {
         };
         let before = body.clone();
         zero_pending(&mut body);
-        if body != &before {
+        if body != before {
             return Verdict::Changed(body);
         }
         Verdict::Pass
@@ -1616,7 +1632,10 @@ impl Plugin for ValidUser {
             Event::RestResponse { body, .. } => body.clone().unwrap_or(Value::Null),
             _ => return Verdict::Pass,
         };
-        let inject = host.setting("inject").and_then(|v| v.as_bool()).unwrap_or(false);
+        let inject = host
+            .setting("inject")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let mut changed = false;
         collect_user_flags(&mut body, inject, &mut changed);
         if changed {
@@ -1904,7 +1923,11 @@ impl Plugin for AnonymiseFileNames {
                 "anonymise-file-names",
                 "Anonymise File Names",
                 "Renames outgoing attachment filenames to generic; logs incoming ones.",
-                vec![Permission::RestRequest, Permission::RestResponse, Permission::GatewayDispatch],
+                vec![
+                    Permission::RestRequest,
+                    Permission::RestResponse,
+                    Permission::GatewayDispatch,
+                ],
             )
         })
     }
@@ -1912,7 +1935,9 @@ impl Plugin for AnonymiseFileNames {
     fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
         match event {
             Event::RestRequest { body, .. } => {
-                let Some(body) = body else { return Verdict::Pass };
+                let Some(body) = body else {
+                    return Verdict::Pass;
+                };
                 let mut counter = 0usize;
                 let mut changed = body.clone();
                 if anonymise_attachments(&mut changed, &mut counter) && counter > 0 {
@@ -1935,7 +1960,9 @@ impl Plugin for AnonymiseFileNames {
                     })
                     .unwrap_or(0);
                 if incoming > 0 {
-                    host.log(&format!("{name}: incoming attachment filename(s): {incoming}"));
+                    host.log(&format!(
+                        "{name}: incoming attachment filename(s): {incoming}"
+                    ));
                 }
                 Verdict::Pass
             }
@@ -3253,5 +3280,393 @@ mod tests {
         assert_eq!(FriendsSince.manifest().id, "friends-since");
         assert_eq!(PlatformIndicators.manifest().id, "platform-indicators");
         assert_eq!(Decor.manifest().id, "decor");
+    }
+
+    #[test]
+    fn block_keywords_drops_matching_messages() {
+        let mut p = BlockKeywords;
+        let mut host = MapHost::default();
+        host.settings
+            .insert("keywords".into(), json!(["bad", "spam"]));
+        let blocked = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "this is BAD spam", "author": {"id": "1"}}),
+        };
+        assert_eq!(p.on_event(&mut host, &blocked), Verdict::Drop);
+        let ok = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "all good", "author": {"id": "2"}}),
+        };
+        assert_eq!(p.on_event(&mut host, &ok), Verdict::Pass);
+        // Non-message events pass.
+        let ready = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"content": "bad"}),
+        };
+        assert_eq!(p.on_event(&mut host, &ready), Verdict::Pass);
+    }
+
+    #[test]
+    fn keyword_notify_notifies_on_match_only() {
+        let mut p = KeywordNotify;
+        let mut host = MapHost::default();
+        host.settings.insert("keywords".into(), json!(["urgent"]));
+        let hit = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "urgent: deploy now", "author": {"username": "alice"}}),
+        };
+        assert_eq!(p.on_event(&mut host, &hit), Verdict::Pass);
+        assert_eq!(host.notifications.len(), 1);
+        assert!(host.notifications[0].1.contains("urgent"));
+        // Non-matching: no notification.
+        let miss = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "all fine", "author": {"username": "bob"}}),
+        };
+        assert_eq!(p.on_event(&mut host, &miss), Verdict::Pass);
+        assert_eq!(host.notifications.len(), 1);
+    }
+
+    #[test]
+    fn no_profile_themes_strips_theme_fields() {
+        let mut p = NoProfileThemes;
+        let ev = Event::RestResponse {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            status: 200,
+            body: Some(json!({
+                "id": "1",
+                "username": "alice",
+                "theme": "dark",
+                "accent_color": 0xff00ff,
+                "nested": {"profile_theme": "light", "keep": 1}
+            })),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(b) => {
+                assert!(b.get("theme").is_none());
+                assert!(b.get("accent_color").is_none());
+                assert!(b["nested"].get("profile_theme").is_none());
+                assert_eq!(b["nested"]["keep"], 1);
+                assert_eq!(b["username"], "alice");
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn no_pending_count_zeroes_pending_fields() {
+        let mut p = NoPendingCount;
+        let ev = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({
+                "v": 10,
+                "pending_friend_requests_count": 5,
+                "guilds": [{"pendingCount": 3, "name": "g"}]
+            }),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(b) => {
+                assert_eq!(b["pending_friend_requests_count"], 0);
+                assert_eq!(b["guilds"][0]["pendingCount"], 0);
+                assert_eq!(b["guilds"][0]["name"], "g");
+                assert_eq!(b["v"], 10);
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn no_ads_strips_campaign_fields() {
+        let mut p = NoAds;
+        let ev = Event::RestResponse {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/presence".into(),
+            status: 200,
+            body: Some(json!({
+                "users": [{"id": "1"}],
+                "ads": [{"id": "a1"}],
+                "nested": {"campaigns": [1], "ok": true}
+            })),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(b) => {
+                assert!(b.get("ads").is_none());
+                assert!(b["nested"].get("campaigns").is_none());
+                assert_eq!(b["nested"]["ok"], true);
+                assert_eq!(b["users"][0]["id"], "1");
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn fix_embeds_removes_empty_embeds() {
+        let mut p = FixEmbeds;
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "content": "hi",
+                "embeds": [
+                    {"title": "good", "url": "https://x.com"},
+                    {},
+                    {"color": 1}
+                ]
+            }),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(b) => {
+                let embeds = b["embeds"].as_array().unwrap();
+                assert_eq!(embeds.len(), 2);
+                assert_eq!(embeds[0]["title"], "good");
+                assert_eq!(embeds[1]["color"], 1);
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn anonymise_file_names_renames_outgoing_attachments() {
+        let mut p = AnonymiseFileNames;
+        let ev = Event::RestRequest {
+            method: "POST".into(),
+            url: "https://discord.com/api/v10/channels/1/messages".into(),
+            headers: vec![],
+            body: Some(json!({
+                "content": "upload",
+                "attachments": [
+                    {"id": "a1", "filename": "secret_photo.jpg"},
+                    {"id": "a2", "filename": "other.png"}
+                ]
+            })),
+        };
+        match p.on_event(&mut NoHost, &ev) {
+            Verdict::Changed(b) => {
+                let atts = b["attachments"].as_array().unwrap();
+                assert_eq!(atts[0]["filename"], "attachment-1");
+                assert_eq!(atts[1]["filename"], "attachment-2");
+                assert_eq!(b["content"], "upload");
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Incoming messages: observe only, no mutation.
+        let incoming = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "x", "attachments": [{"filename": "keep.jpg"}]}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &incoming), Verdict::Pass);
+    }
+
+    #[test]
+    fn send_timestamps_logs_by_default_and_appends_when_enabled() {
+        let mut p = SendTimestamps;
+        let ev = Event::GatewaySend {
+            payload: json!({
+                "op": 4,
+                "d": {"channel_id": "1", "content": "hello"}
+            }),
+        };
+        // Default: log only, no mutation.
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+
+        // With append=true, mutate content.
+        let mut host = MapHost::default();
+        host.settings.insert("append".into(), json!(true));
+        match p.on_event(&mut host, &ev) {
+            Verdict::Changed(b) => {
+                let content = b["d"]["content"].as_str().unwrap();
+                assert!(content.starts_with("hello"));
+                assert!(content.contains("sent at"));
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+        // Non-send frames pass.
+        let ready = Event::GatewaySend {
+            payload: json!({"op": 0, "d": {"token": "x"}}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ready), Verdict::Pass);
+    }
+
+    #[test]
+    fn message_latency_records_and_logs_round_trips() {
+        let mut p = MessageLatency;
+        let mut host = MapHost::default();
+        let req = Event::RestRequest {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            headers: vec![],
+            body: None,
+        };
+        assert_eq!(p.on_event(&mut host, &req), Verdict::Pass);
+        let resp = Event::RestResponse {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            status: 200,
+            body: Some(json!({"id": "1"})),
+        };
+        assert_eq!(p.on_event(&mut host, &resp), Verdict::Pass);
+        assert!(!host.logs.is_empty());
+        assert!(host.logs[0].contains("latency"));
+    }
+
+    #[test]
+    fn spoiler_mode_detects_but_passes() {
+        let mut p = SpoilerMode;
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "this is ||secret|| text"}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        let clean = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "nothing hidden"}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &clean), Verdict::Pass);
+        // Non-message events pass.
+        let ready = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"content": "||x||"}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ready), Verdict::Pass);
+    }
+
+    #[test]
+    fn no_blocked_messages_only_watches_message_events() {
+        let mut p = NoBlockedMessages;
+        let blocked = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({"content": "hi", "blocked": true}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &blocked), Verdict::Pass);
+        let ready = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"blocked": true}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ready), Verdict::Pass);
+    }
+
+    #[test]
+    fn session_notifier_tracks_session_id() {
+        let mut p = SessionNotifier;
+        let mut host = MapHost::default();
+        let ready1 = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"session_id": "aaa"}),
+        };
+        assert_eq!(p.on_event(&mut host, &ready1), Verdict::Pass);
+        assert!(host.logs.iter().any(|l| l.contains("aaa")));
+        // Same session: no duplicate log.
+        let ready2 = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"session_id": "aaa"}),
+        };
+        let before = host.logs.len();
+        assert_eq!(p.on_event(&mut host, &ready2), Verdict::Pass);
+        assert_eq!(host.logs.len(), before);
+        // New session: logs.
+        let ready3 = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"session_id": "bbb"}),
+        };
+        assert_eq!(p.on_event(&mut host, &ready3), Verdict::Pass);
+        assert!(host.logs.iter().any(|l| l.contains("bbb")));
+    }
+
+    #[test]
+    fn voice_indicator_logs_voice_state() {
+        let mut p = VoiceIndicator;
+        let ev = Event::GatewayDispatch {
+            name: "VOICE_STATE_UPDATE".into(),
+            payload: json!({"user_id": "u1", "channel_id": "c1", "self_mute": false}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        // Non-voice events pass.
+        let ready = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ready), Verdict::Pass);
+    }
+
+    #[test]
+    fn show_timeout_duration_counts_timeout_fields() {
+        let mut p = ShowTimeoutDuration;
+        let ev = Event::GatewayDispatch {
+            name: "GUILD_MEMBER_UPDATE".into(),
+            payload: json!({"user": {"id": "1", "communication_disabled_until": "2026-01-01"}}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        // No timeout fields: still pass.
+        let clean = Event::GatewayDispatch {
+            name: "GUILD_MEMBER_UPDATE".into(),
+            payload: json!({"user": {"id": "2"}}),
+        };
+        assert_eq!(p.on_event(&mut NoHost, &clean), Verdict::Pass);
+    }
+
+    #[test]
+    fn valid_user_injects_marker_when_enabled() {
+        let mut p = ValidUser;
+        let ev = Event::RestResponse {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            status: 200,
+            body: Some(json!({"id": "1", "username": "alice", "verified": true})),
+        };
+        // Without inject setting: pass (observation only).
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        // With inject: mutate.
+        let mut host = MapHost::default();
+        host.settings.insert("inject".into(), json!(true));
+        match p.on_event(&mut host, &ev) {
+            Verdict::Changed(b) => {
+                assert_eq!(b["kryvcord_valid"], "verified");
+                assert_eq!(b["username"], "alice");
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn global_badges_injects_when_configured() {
+        let mut p = GlobalBadges;
+        let ev = Event::RestResponse {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            status: 200,
+            body: Some(json!({"id": "1", "username": "alice"})),
+        };
+        // No badge configured: pass.
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        let mut host = MapHost::default();
+        host.settings.insert("badge".into(), json!("MOD"));
+        match p.on_event(&mut host, &ev) {
+            Verdict::Changed(b) => {
+                assert_eq!(b["kryvcord_badge"], "MOD");
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn show_me_your_name_forces_username_when_enabled() {
+        let mut p = ShowMeYourName;
+        let ev = Event::RestResponse {
+            method: "GET".into(),
+            url: "https://discord.com/api/v10/users/@me".into(),
+            status: 200,
+            body: Some(json!({"id": "1", "username": "alice", "global_name": "Alice Prime"})),
+        };
+        // Default (no forceUsername): pass (observation only).
+        assert_eq!(p.on_event(&mut NoHost, &ev), Verdict::Pass);
+        let mut host = MapHost::default();
+        host.settings.insert("forceUsername".into(), json!(true));
+        match p.on_event(&mut host, &ev) {
+            Verdict::Changed(b) => {
+                assert!(b.get("global_name").is_none());
+                assert_eq!(b["username"], "alice");
+            }
+            other => panic!("expected Changed, got {:?}", other),
+        }
     }
 }

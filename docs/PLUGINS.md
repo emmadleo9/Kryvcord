@@ -48,6 +48,35 @@ without the explicit per-plugin opt-in
 | MessageClickActions | `message-click-actions` | Impossible (network) | Click handling is client UI; no locator yet. Registered as pass-through stub. |
 | ComposerSelect | `composer-select` | Impossible (network) | Composer component selection is UI-layer only. Registered as pass-through stub. |
 
+## Phase 2b — Sunbird network plugins (real logic)
+
+These operate on REST/Gateway JSON payloads through the proxy and are tested.
+Mutations (`Changed`/`Drop`) require the per-plugin opt-in
+(`kryvcord plugins allow-mutation <id>`, default deny). Effects that are
+fundamentally visual (badges, icons, hover states) are implemented as data
+sanitization/observation and are marked Partial.
+
+| Plugin | Kryvcord id | Status | Notes |
+|---|---|---|---|
+| MessageLatency | `message-latency` | Done | Logs REST round-trip and READY latencies (observe-only). |
+| SendTimestamps | `send-timestamps` | Done | Annotates outgoing MESSAGE_CREATE sends; setting `append` also appends to text. |
+| SpoilerMode | `spoiler-mode` | Partial | Detects/logs `||...||` spoilers; visual hiding needs UI. |
+| UnsuppressEmbeds | `unsuppress-embeds` | Partial | Flags suppressed-looking embeds (media, no text) and logs; removal needs UI. |
+| NoAds | `no-ads` | Done | Removes ad/campaign/promotion fields from responses and payloads. |
+| NoBlockedMessages | `no-blocked-messages` | Partial | Logs any blocked-related message fields that leak through. |
+| NoProfileThemes | `no-profile-themes` | Done | Removes theme/accent fields from user objects in responses and payloads. |
+| NoPendingCount | `no-pending-count` | Done | Zeroes pending-count fields in responses and payloads. |
+| ValidUser | `valid-user` | Partial | Logs verified/system flags; setting `inject` adds a marker field (badge rendering needs UI). |
+| KeywordNotify | `keyword-notify` | Done | Notifies when message content matches `keywords` (setting: keywords = [str]). |
+| BlockKeywords | `block-keywords` | Done | Drops messages whose content matches `keywords` (mutation-gated). |
+| SessionNotifier | `session-notifier` | Partial | Logs READY/session-id changes; new-device detection needs session events not exposed at the network layer. |
+| ShowTimeoutDuration | `show-timeout-duration` | Partial | Counts/logs timeout/expiration fields on users/channels. |
+| VoiceIndicator | `voice-indicator` | Partial | Logs VOICE_STATE_UPDATE channel/user activity; indicator UI needs UI. |
+| AnonymiseFileNames | `anonymise-file-names` | Done | Renames outgoing attachment filenames to generic; logs incoming ones. |
+| FixEmbeds | `fix-embeds` | Done | Removes empty/broken embeds from responses and payloads. |
+| GlobalBadges | `global-badges` | Partial | Injects a `kryvcord_badge` field when `badge` is set (badge rendering needs UI). |
+| ShowMeYourName | `show-me-your-name` | Partial | Logs names; setting `forceUsername` strips `global_name` to force the username. |
+
 ## Phase 3 — UI plugins
 
 All UI plugins need per-build GPUI locators that do not exist yet. They are

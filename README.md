@@ -51,11 +51,14 @@ Chromium, and no webpack bundle to patch. > **⚠️ MITM proxy is DISABLED by d
   - 12 UI-layer stubs: **Image Zoom**, **Pin DMs**, **Spotify Controls**, **Quest Master**,
     **Always Animate**, **Show Hidden Channels**, **Member Count**, **Typing Indicator**,
     **Read All Notifications Button**, **Friends Since**, **Platform Indicators**, **Decor**
-  - 18 Sunbird network-layer stubs: **Message Latency**, **Send Timestamps**, **Spoiler Mode**,
-    **Unsuppress Embeds**, **No Ads**, **No Blocked Messages**, **No Profile Themes**,
-    **No Pending Count**, **Valid User**, **Keyword Notify**, **Block Keywords**,
-    **Session Notifier**, **Show Timeout Duration**, **Voice Indicator**, **Anonymise File Names**,
-    **Fix Embeds**, **Global Badges**, **Show Me Your Name**
+  - 18 Sunbird network-layer plugins with real logic (tested, mutation-gated):
+    **Message Latency**, **Send Timestamps**, **Spoiler Mode** (detect),
+    **Unsuppress Embeds** (flag), **No Ads**, **No Blocked Messages** (observe),
+    **No Profile Themes**, **No Pending Count**, **Valid User** (inject opt-in),
+    **Keyword Notify**, **Block Keywords**, **Session Notifier** (observe),
+    **Show Timeout Duration** (count), **Voice Indicator** (log),
+    **Anonymise File Names**, **Fix Embeds**, **Global Badges** (inject opt-in),
+    **Show Me Your Name** (force username opt-in)
   - 32 Sunbird UI-layer stubs: **Bigger Stream Preview**, **Dearrow**, **Always Expand Roles**,
     **Collapse Channels**, **Desktop Themes**, **Gif Paste**, **Hide Composer Buttons**,
     **Ignore Calls**, **No Accidental Calls**, **No Animations**, **No F1**, **No Haptics**,
