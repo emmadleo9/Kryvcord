@@ -370,10 +370,10 @@ impl Plugin for MessageLogger {
                     Some(entry) => {
                         let old = entry.get("content").cloned().unwrap_or(Value::Null);
                         if old != new_content && !old.is_null() {
-                            entry
-                                .get_mut("edits")
-                                .and_then(|e| e.as_array_mut())
-                                .map(|arr| arr.push(old));
+                            if let Some(arr) = entry.get_mut("edits").and_then(|e| e.as_array_mut())
+                            {
+                                arr.push(old);
+                            }
                         }
                         entry["content"] = new_content;
                         entry["edited_timestamp"] = payload
