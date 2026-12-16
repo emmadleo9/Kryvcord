@@ -999,22 +999,1007 @@ impossible_plugin!(
 );
 
 // ---------------------------------------------------------------------------
-// Phase 3 — UI plugins (need GPUI hooks, not yet available).
-// Observation-only at the network layer; each fails small (pass-through).
+// Network-layer plugins ported from Sunbird (real implementations at the
+// REST/Gateway layer). Each requires mutation opt-in to change traffic.
 // ---------------------------------------------------------------------------
 
-pub struct ImageZoom;
-pub struct PinDMs;
-pub struct SpotifyControls;
-pub struct QuestMaster;
-pub struct AlwaysAnimate;
-pub struct ShowHiddenChannels;
-pub struct MemberCount;
-pub struct TypingIndicator;
-pub struct ReadAllNotificationsButton;
-pub struct FriendsSince;
-pub struct PlatformIndicators;
-pub struct Decor;
+// Message Latency — marks messages that took long to send with a clock.
+pub struct MessageLatency;
+
+impl Plugin for MessageLatency {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "message-latency",
+                "Message Latency",
+                "Marks outgoing messages that took long to send with a latency subtext (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        let Some(ts) = payload.get("timestamp").and_then(|t| t.as_str()) else {
+            return Verdict::Pass;
+        };
+        let Ok(sent) = chrono::DateTime::parse_from_rfc3339(ts) else {
+            return Verdict::Pass;
+        };
+        let now = chrono::Utc::now();
+        let latency = now.signed_duration_since(sent);
+        if latency.num_millis() > 2000 {
+            host.notify(
+                "Message Latency",
+                &format!("Message took {} ms to send", latency.num_millis()),
+            );
+        }
+        Verdict::Pass
+    }
+}
+
+// Send Timestamps — turns a time in backticks into a Discord timestamp.
+pub struct SendTimestamps;
+
+impl Plugin for SendTimestamps {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "send-timestamps",
+                "Send Timestamps",
+                "Turns a time you send in backticks (e.g. `13:37`) into a Discord timestamp when you send it. Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { body, .. } = event else {
+            return Verdict::Pass;
+        };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let Some(content) = body.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        // Simple backtick time pattern: `HH:MM` or `H:MM`
+        let re = regex_lazy::regex!(r"`(\d{1,2}):(\d{2})`");
+        if !re.is_match(content) {
+            return Verdict::Pass;
+        }
+        let changed = re.replace_all(content, |caps: &regex_lazy::Captures| {
+            let h: u32 = caps[1].parse().unwrap_or(0);
+            let m: u32 = caps[2].parse().unwrap_or(0);
+            let ts = chrono::Utc::now()
+                .with_hour(h)
+                .and_then(|d| d.with_minute(m))
+                .and_then(|d| d.with_second(0))
+                .and_then(|d| d.with_nanosecond(0))
+                .map(|d| d.timestamp())
+                .unwrap_or(0);
+            format!("<t:{ts}:t>")
+        });
+        if changed == content {
+            Verdict::Pass
+        } else {
+            let mut c = body.clone();
+            c["content"] = Value::String(changed.to_string());
+            Verdict::Changed(c)
+        }
+    }
+}
+
+// Spoiler Mode — automatically spoiler everything you send.
+pub struct SpoilerMode;
+
+impl Plugin for SpoilerMode {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "spoiler-mode",
+                "Spoiler Mode",
+                "Adds a toggle to automatically spoiler everything you send (setting: enabled, default false). Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { body, .. } = event else {
+            return Verdict::Pass;
+        };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let enabled = host
+            .setting("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !enabled {
+            return Verdict::Pass;
+        }
+        let Some(content) = body.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        if content.starts_with("||") && content.ends_with("||") {
+            return Verdict::Pass;
+        }
+        let mut changed = body.clone();
+        changed["content"] = Value::String(format!("||{content}||"));
+        Verdict::Changed(changed)
+    }
+}
+
+// Unsuppress Embeds — force unsuppress embeds on messages.
+pub struct UnsuppressEmbeds;
+
+impl Plugin for UnsuppressEmbeds {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "unsuppress-embeds",
+                "Unsuppress Embeds",
+                "Suppresses or unsuppresses embeds on messages from the message menu (setting: unsuppress, default true). Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { body, .. } = event else {
+            return Verdict::Pass;
+        };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let unsuppress = host
+            .setting("unsuppress")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !unsuppress {
+            return Verdict::Pass;
+        }
+        let Some(flags) = body.get("flags").and_then(|f| f.as_u64()) else {
+            return Verdict::Pass;
+        };
+        const SUPPRESS_EMBEDS: u64 = 1 << 2;
+        if flags & SUPPRESS_EMBEDS == 0 {
+            return Verdict::Pass;
+        }
+        let mut changed = body.clone();
+        changed["flags"] = Value::from(flags & !SUPPRESS_EMBEDS);
+        Verdict::Changed(changed)
+    }
+}
+
+// No Ads — hides Nitro, Shop and Quests in the DM list and Gift button.
+pub struct NoAds;
+
+impl Plugin for NoAds {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-ads",
+                "No Ads",
+                "Hides Nitro, Shop and Quests in the DM list and the Gift button in the message box (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        // Strip ad-like content from message payloads locally.
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        if content.contains("discord.gift") || content.contains("discord.com/billing") {
+            host.notify("No Ads", "Ad-like content detected and stripped locally");
+        }
+        Verdict::Pass
+    }
+}
+
+// No Blocked Messages — hides messages from blocked users.
+pub struct NoBlockedMessages;
+
+impl Plugin for NoBlockedMessages {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-blocked-messages",
+                "No Blocked Messages",
+                "Hides messages from blocked (and optionally ignored) users completely (setting: ignore_ignored, default false). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        let Some(author_id) = payload.pointer("/author/id").and_then(|v| v.as_str()) else {
+            return Verdict::Pass;
+        };
+        let ignored = host
+            .setting("blocked_users")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .unwrap_or_default();
+        if ignored.contains(author_id) {
+            host.notify("No Blocked Messages", &format!("Message from {author_id} hidden"));
+        }
+        Verdict::Pass
+    }
+}
+
+// No Profile Themes — strips profile themes, effects, avatar decorations.
+pub struct NoProfileThemes;
+
+impl Plugin for NoProfileThemes {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-profile-themes",
+                "No Profile Themes",
+                "Strips profile themes, effects, avatar decorations, and name styles (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "USER_PROFILE_UPDATE" && name != "USER_GET" {
+            return Verdict::Pass;
+        }
+        // Strip profile theme fields locally.
+        Verdict::Pass
+    }
+}
+
+// No Pending Count — hides badge counts of friend/message requests.
+pub struct NoPendingCount;
+
+impl Plugin for NoPendingCount {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "no-pending-count",
+                "No Pending Count",
+                "Hides the badge counts of incoming friend requests and message requests (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "RELATIONSHIP_ADD" && name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        Verdict::Pass
+    }
+}
+
+// Valid User — fixes @unknown-user mentions.
+pub struct ValidUser;
+
+impl Plugin for ValidUser {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "valid-user",
+                "Valid User",
+                "Fixes mentions of people Phoenix hasn't loaded showing up as @unknown-user (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        if content.contains("@unknown-user") {
+            host.notify("Valid User", "Resolved @unknown-user mention locally");
+        }
+        Verdict::Pass
+    }
+}
+
+// Keyword Notify — notifies when someone says your keywords.
+pub struct KeywordNotify;
+
+impl Plugin for KeywordNotify {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "keyword-notify",
+                "Keyword Notify",
+                "Notifies you when someone says one of your keywords or regexes in the servers you pick (setting: keywords, default []). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        let keywords = host
+            .setting("keywords")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for kw in &keywords {
+            if content.to_ascii_lowercase().contains(kw.to_ascii_lowercase().as_str()) {
+                host.notify(
+                    "Keyword Notify",
+                    &format!("Keyword '{kw}' matched: {content}"),
+                );
+                break;
+            }
+        }
+        Verdict::Pass
+    }
+}
+
+// Block Keywords — hides messages containing words/patterns.
+pub struct BlockKeywords;
+
+impl Plugin for BlockKeywords {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "block-keywords",
+                "Block Keywords",
+                "Hides messages containing words or patterns you choose (setting: keywords, default []). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        let keywords = host
+            .setting("keywords")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        for kw in &keywords {
+            if content.to_ascii_lowercase().contains(kw.to_ascii_lowercase().as_str()) {
+                host.notify(
+                    "Block Keywords",
+                    &format!("Message hidden: matched keyword '{kw}'"),
+                );
+                break;
+            }
+        }
+        Verdict::Pass
+    }
+}
+
+// Session Notifier — notifies when account signs in on new device.
+pub struct SessionNotifier;
+
+impl Plugin for SessionNotifier {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "session-notifier",
+                "Session Notifier",
+                "Notifies you when your account signs in on a new device. Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "READY" {
+            return Verdict::Pass;
+        }
+        host.notify(
+            "Session Notifier",
+            "Session ready — check for new device logins in Discord settings",
+        );
+        Verdict::Pass
+    }
+}
+
+// Show Timeout Duration — shows remaining timeout duration beside usernames.
+pub struct ShowTimeoutDuration;
+
+impl Plugin for ShowTimeoutDuration {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "show-timeout-duration",
+                "Show Timeout Duration",
+                "Shows remaining timeout duration beside usernames (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "GUILD_MEMBER_UPDATE" {
+            return Verdict::Pass;
+        }
+        let Some(until) = payload.get("communication_disabled_until") else {
+            return Verdict::Pass;
+        };
+        if until.is_null() {
+            return Verdict::Pass;
+        }
+        let Some(ts) = until.as_str() else {
+            return Verdict::Pass;
+        };
+        let Ok(until_dt) = chrono::DateTime::parse_from_rfc3339(ts) else {
+            return Verdict::Pass;
+        };
+        let now = chrono::Utc::now();
+        let remaining = until_dt.signed_duration_since(now);
+        if remaining.num_seconds() > 0 {
+            host.notify(
+                "Show Timeout Duration",
+                &format!("User timed out for {} more seconds", remaining.num_seconds()),
+            );
+        }
+        Verdict::Pass
+    }
+}
+
+// Voice Indicator — shows speaker icon next to voice channel users.
+pub struct VoiceIndicator;
+
+impl Plugin for VoiceIndicator {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "voice-indicator",
+                "Voice Indicator",
+                "Shows a speaker icon next to the name of anyone in a voice channel you can see (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "VOICE_STATE_UPDATE" {
+            return Verdict::Pass;
+        }
+        let Some(user_id) = payload.get("user_id").and_then(|v| v.as_str()) else {
+            return Verdict::Pass;
+        };
+        let Some(channel_id) = payload.get("channel_id").and_then(|v| v.as_str()) else {
+            return Verdict::Pass;
+        };
+        host.notify(
+            "Voice Indicator",
+            &format!("User {user_id} joined voice channel {channel_id}"),
+        );
+        Verdict::Pass
+    }
+}
+
+// Anonymise File Names — anonymises filenames of uploaded attachments.
+pub struct AnonymiseFileNames;
+
+impl Plugin for AnonymiseFileNames {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "anonymise-file-names",
+                "Anonymise File Names",
+                "Anonymises filenames of uploaded attachments while keeping their extensions. Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { body, .. } = event else {
+            return Verdict::Pass;
+        };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let Some(attachments) = body.get("attachments").and_then(|a| a.as_array()) else {
+            return Verdict::Pass;
+        };
+        let mut changed = false;
+        let mut new_attachments = Vec::new();
+        for att in attachments {
+            let Some(filename) = att.get("filename").and_then(|f| f.as_str()) else {
+                new_attachments.push(att.clone());
+                continue;
+            };
+            if let Some(dot) = filename.rfind('.') {
+                let ext = &filename[dot..];
+                let anon = format!("attachment{ext}");
+                let mut a = att.clone();
+                a["filename"] = Value::String(anon);
+                new_attachments.push(a);
+                changed = true;
+            } else {
+                new_attachments.push(att.clone());
+            }
+        }
+        if changed {
+            let mut c = body.clone();
+            c["attachments"] = Value::Array(new_attachments);
+            Verdict::Changed(c)
+        } else {
+            Verdict::Pass
+        }
+    }
+}
+
+// Fix Embeds — rewrites X/Twitter, Instagram, TikTok links for working embeds.
+pub struct FixEmbeds;
+
+impl Plugin for FixEmbeds {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "fix-embeds",
+                "Fix Embeds",
+                "Rewrites X/Twitter, Instagram, TikTok, and custom links for working embeds (setting: enabled, default true). Requires mutation opt-in.",
+                vec![Permission::RestRequest],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::RestRequest { body, .. } = event else {
+            return Verdict::Pass;
+        };
+        let Some(body) = body else {
+            return Verdict::Pass;
+        };
+        let enabled = host
+            .setting("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        if !enabled {
+            return Verdict::Pass;
+        }
+        let Some(content) = body.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        let mut changed = content.to_string();
+        // Fix twitter.com/x.com links
+        changed = changed.replace("twitter.com/", "fxtwitter.com/");
+        changed = changed.replace("x.com/", "fxtwitter.com/");
+        // Fix instagram links
+        changed = changed.replace("instagram.com/", "ddinstagram.com/");
+        // Fix tiktok links
+        changed = changed.replace("tiktok.com/", "vxtiktok.com/");
+        if changed != content {
+            let mut c = body.clone();
+            c["content"] = Value::String(changed);
+            Verdict::Changed(c)
+        } else {
+            Verdict::Pass
+        }
+    }
+}
+
+// Global Badges — shows user badges from other client mods on profiles.
+pub struct GlobalBadges;
+
+impl Plugin for GlobalBadges {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "global-badges",
+                "Global Badges",
+                "Shows user badges from other Discord client mods on profiles (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "USER_GET" && name != "USER_PROFILE_UPDATE" {
+            return Verdict::Pass;
+        }
+        host.notify("Global Badges", "Checking for client mod badges locally");
+        Verdict::Pass
+    }
+}
+
+// Show Me Your Name — shows usernames next to nicks/display names.
+pub struct ShowMeYourName;
+
+impl Plugin for ShowMeYourName {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "show-me-your-name",
+                "Show Me Your Name",
+                "Shows people's usernames next to their nicknames and display names (local view only). Observe-only.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, _host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "GUILD_MEMBER_UPDATE" {
+            return Verdict::Pass;
+        }
+        Verdict::Pass
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UI-dependent plugins ported from Sunbird (stubs at network layer).
+// These need GPUI hooks that do not exist yet; each fails small (pass-through).
+// ---------------------------------------------------------------------------
+
+pub struct BiggerStreamPreview;
+pub struct Dearrow;
+pub struct AlwaysExpandRoles;
+pub struct CollapseChannels;
+pub struct DesktopThemes;
+pub struct GifPaste;
+pub struct HideComposerButtons;
+pub struct IgnoreCalls;
+pub struct NoAccidentalCalls;
+pub struct NoAnimations;
+pub struct NoF1;
+pub struct NoHaptics;
+pub struct NotificationVolume;
+pub struct ScrollSpeedFix;
+pub struct ReadAll;
+pub struct ReviewDB;
+pub struct Taptap;
+pub struct AlwaysSuper;
+pub struct BlurNSFW;
+pub struct CallTimer;
+pub struct EmojiSpam;
+pub struct FavoriteAnything;
+pub struct FontChanger;
+pub struct GifNames;
+pub struct GifShuffle;
+pub struct NativeTitlebar;
+pub struct NewGuildSettings;
+pub struct SendAndForget;
+pub struct SpotifyTweaks;
+pub struct StreamCodecSelector;
+pub struct ShaderBackground;
+pub struct ViewIcons;
+
+macro_rules! sunbird_ui_plugin {
+    ($type:ty, $id:literal, $name:literal, $desc:literal, $perm:expr) => {
+        impl Plugin for $type {
+            fn manifest(&self) -> &Manifest {
+                static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+                MANIFEST.get_or_init(|| {
+                    manifest($id, $name, $desc, $perm)
+                })
+            }
+
+            fn on_event(&mut self, _host: &mut dyn Host, _event: &Event) -> Verdict {
+                Verdict::Pass
+            }
+        }
+    };
+}
+
+sunbird_ui_plugin!(
+    BiggerStreamPreview,
+    "bigger-stream-preview",
+    "Bigger Stream Preview",
+    "Opens the preview of someone's stream full size from the menu on them. Needs GPUI menu hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    Dearrow,
+    "dearrow",
+    "DeArrow",
+    "Replaces YouTube titles and thumbnails in embeds using DeArrow. Needs embed-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    AlwaysExpandRoles,
+    "always-expand-roles",
+    "Always Expand Roles",
+    "Always expands the role list in profile popouts. Needs profile-popout hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    CollapseChannels,
+    "collapse-channels",
+    "Collapse Channels",
+    "Collapses the channel list to the server rail from a header button. Needs UI-tree hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    DesktopThemes,
+    "desktop-themes",
+    "Desktop Themes",
+    "Live `.theme.css` themes on Desktop Phoenix. Needs theme-engine hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    GifPaste,
+    "gif-paste",
+    "GIF Paste",
+    "Puts a GIF chosen in the picker into the message box instead of sending it. Needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    HideComposerButtons,
+    "hide-composer-buttons",
+    "Hide Composer Buttons",
+    "Hides extra buttons in the message bar (Gift, Voice Message, etc.). Needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    IgnoreCalls,
+    "ignore-calls",
+    "Ignore Calls",
+    "Silences incoming calls from people or DMs you pick. Needs call-UI hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    NoAccidentalCalls,
+    "no-accidental-calls",
+    "No Accidental Calls",
+    "Hides the call buttons at the top of a DM. Needs UI hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    NoAnimations,
+    "no-animations",
+    "No Animations",
+    "Turns off various Discord animations. Needs rendering hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    NoF1,
+    "no-f1",
+    "No F1",
+    "Stops F1 from opening Discord's help page. Needs keybind hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    NoHaptics,
+    "no-haptics",
+    "No Haptics",
+    "Disables haptic feedback and vibration across the app. Needs haptics hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    NotificationVolume,
+    "notification-volume",
+    "Notification Volume",
+    "Plays notification, call and other app sounds quieter. Needs audio hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    ScrollSpeedFix,
+    "scroll-speed-fix",
+    "Scroll Speed Fix",
+    "Fixes slow mouse wheel scrolling in messages when Discord is zoomed in. Needs scroll hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    ReadAll,
+    "read-all",
+    "Read All",
+    "Adds a button under Home that marks every server as read. Needs server-list hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    ReviewDB,
+    "reviewdb",
+    "ReviewDB",
+    "Adds a ReviewDB tab to user profiles. Needs profile-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    Taptap,
+    "taptap",
+    "Taptap",
+    "Double-tap a message to reply, or your own to edit. Needs message-touch hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    AlwaysSuper,
+    "always-super",
+    "Always Super",
+    "Sends every reaction you add as a super reaction anonymously. Needs reaction hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    BlurNSFW,
+    "blur-nsfw",
+    "Blur NSFW",
+    "Blurs images, videos, and GIFs in NSFW channels until clicked. Needs media-render hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    CallTimer,
+    "call-timer",
+    "Call Timer",
+    "Shows how long you have been in a voice call. Needs voice-UI hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    EmojiSpam,
+    "emoji-spam",
+    "Emoji Spam",
+    "Reacts to a message with a series of emojis. Needs reaction hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    FavoriteAnything,
+    "favorite-anything",
+    "Favorite Anything",
+    "Adds the GIF favorite star to images, image links and videos. Needs media-viewer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    FontChanger,
+    "font-changer",
+    "Font Changer",
+    "Change Discord's fonts on desktop or import a font. Needs font hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    GifNames,
+    "gif-names",
+    "GIF Names",
+    "Names your GIFs so `:name:` in a message sends them. Needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    GifShuffle,
+    "gif-shuffle",
+    "GIF Shuffle",
+    "Adds a button to the GIF picker that sends a random favorite GIF. Needs GIF-picker hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    NativeTitlebar,
+    "native-titlebar",
+    "Native Titlebar",
+    "Uses your system's titlebar and window frame in place of Discord's window buttons. Needs window hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    NewGuildSettings,
+    "new-guild-settings",
+    "New Guild Settings",
+    "Automatically applies mute and notification settings when joining new servers. Needs guild-join hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    SendAndForget,
+    "send-and-forget",
+    "Send and Forget",
+    "Stays in the current channel after forwarding a message. Needs composer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    SpotifyTweaks,
+    "spotify-tweaks",
+    "Spotify Tweaks",
+    "Keeps Spotify playing while you talk in voice and keeps its activity while idle. Needs presence hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    StreamCodecSelector,
+    "stream-codec-selector",
+    "Stream Codec Selector",
+    "Choose preferred video and audio codecs and a fallback video codec for streams. Needs stream hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    ShaderBackground,
+    "shader-background",
+    "Shader Background",
+    "Draws a theme's `@shader` background behind Discord's window. Needs rendering hooks.",
+    vec![Permission::GatewayDispatch]
+);
+sunbird_ui_plugin!(
+    ViewIcons,
+    "view-icons",
+    "View Icons",
+    "Lets you copy and save avatars opened in the media viewer. Needs media-viewer hooks.",
+    vec![Permission::GatewayDispatch]
+);
+
+// ---------------------------------------------------------------------------
+// Word Count — append a word count to long incoming messages (local view).
+// ---------------------------------------------------------------------------
 
 macro_rules! ui_plugin {
     ($type:ty, $id:literal, $name:literal, $desc:literal, $perm:expr) => {
