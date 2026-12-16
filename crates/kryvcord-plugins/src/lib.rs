@@ -23,6 +23,16 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
     registry.register(Box::new(Translate));
+    registry.register(Box::new(QuickReply));
+    registry.register(Box::new(QuickMention));
+    registry.register(Box::new(FakeNitro));
+    registry.register(Box::new(PermissionsViewer));
+    registry.register(Box::new(ShikiCodeblocks));
+    registry.register(Box::new(CtrlEnterSend));
+    registry.register(Box::new(NoTypingAnimation));
+    registry.register(Box::new(AddAttachments));
+    registry.register(Box::new(MessageClickActions));
+    registry.register(Box::new(ComposerSelect));
 }
 
 fn manifest(id: &str, name: &str, description: &str, permissions: Vec<Permission>) -> Manifest {

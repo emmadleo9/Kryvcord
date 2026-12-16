@@ -265,7 +265,7 @@ pub fn run_spike(log: &dyn Fn(&str), config: &kryvcord_core::Config) {
 pub use runtime::run_spike;
 
 #[cfg(not(windows))]
-pub fn run_spike(log: &dyn Fn(&str)) {
+pub fn run_spike(log: &dyn Fn(&str), _config: &kryvcord_core::Config) {
     log("settings-spike: windows-only, skipping");
 }
 

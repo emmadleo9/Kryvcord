@@ -77,6 +77,8 @@ fn init_inner() {
             ));
         }
     }
+    let reg = registry().lock().unwrap_or_else(|p| p.into_inner());
+
     registry_spike::run_spike(&log_line, &reg.config());
     settings_spike::run_spike(&log_line, &reg.config());
     settings_page::run_settings_page_injection(&log_line, &reg.config());
@@ -99,7 +101,6 @@ fn init_inner() {
         });
     });
 
-    let reg = registry().lock().unwrap_or_else(|p| p.into_inner());
     let enabled: Vec<String> = reg
         .manifests()
         .iter()
