@@ -61,6 +61,7 @@ impl From<serde_json::Error> for WasmError {
 }
 
 /// A loaded WASM plugin instance (skeleton).
+#[derive(Debug)]
 pub struct WasmPlugin {
     manifest: Manifest,
     /// Source file the plugin was loaded from (for hot-reload tracking).
@@ -99,9 +100,9 @@ impl WasmPlugin {
         path: &Path,
         _registry: Arc<Mutex<kryvcord_core::Registry>>,
     ) -> Result<Self, WasmError> {
-        let metadata = path.metadata().map_err(|e| {
-            WasmError::ModuleLoad(format!("reading {path:?}: {e}"))
-        })?;
+        let metadata = path
+            .metadata()
+            .map_err(|e| WasmError::ModuleLoad(format!("reading {path:?}: {e}")))?;
         let last_modified = metadata.modified().ok();
         Err(WasmError::ModuleLoad(
             "WASM runtime not yet fully implemented; enable wasm-runtime feature when wasmtime integration is complete".into()
@@ -214,10 +215,7 @@ mod tests {
             Arc::new(std::sync::Mutex::new(kryvcord_core::Registry::default())),
         );
         assert!(result.is_err());
-        assert!(matches!(
-            result.unwrap_err(),
-            WasmError::ModuleLoad(_)
-        ));
+        assert!(matches!(result.unwrap_err(), WasmError::ModuleLoad(_)));
     }
 
     #[test]
