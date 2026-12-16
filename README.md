@@ -38,7 +38,10 @@ Chromium, and no webpack bundle to patch. > **⚠️ MITM proxy is DISABLED by d
 
 - Plugin engine with permissions, settings + KV persistence
   (`kryvcord-api`, `kryvcord-core`)
-- 5 built-in plugins: **No Telemetry**, **Clear URLs**, **Silent Typing**,
+- 14 built-in plugins (network layer): **No Telemetry**, **Clear URLs**,
+  **Silent Typing**, **Silent Message Toggle**, **Message Logger** (observe-only),
+  **No Reply Mention**, **Reply Timestamp**, **Relationship Notifier**,
+  **Game Activity Toggle**, **Unindent**, **Typing Tweaks**, **View Raw**,
   **Word Count**, **Text Replace** (`kryvcord-plugins`)
 - MITM proxy transport (**disabled by default**, `--features mitm-experimental` only):
   REST interception with a per-install CA constrained
@@ -141,6 +144,29 @@ kryvcord proxy --port 18080     # proxy only, mitm-experimental builds only (dis
 | `kryvcord-cli` | `kryvcord` binary: doctor / ca / plugins / proxy / launch |
 
 See `docs/ARCHITECTURE.md` for the full design, Phoenix notes, and roadmap.
+
+## Platform Comparison
+
+Focus: privacy, credential stripping, classic theme, Phoenix-native approach.
+
+| Area | Kryvcord | Vencord | PhoeCord | Sunbird | Ashcord |
+|---|---|---|---|---|---|
+| Target client | Discord Phoenix (native Rust/GPUI) | Discord Electron | Discord Electron | Discord (native) | Discord |
+| Client code modified on disk | Never | No (injects) | No (MITM proxy) | No | — |
+| Ships Discord binaries/assets | No | No | No | No | — |
+| Network layer (proxy) | 127.0.0.1 MITM, off by default | Electron patch | MITM proxy | WASM + QuickJS plugins | — |
+| Credential stripping before plugins | Yes (default) | Partial | Yes | — | — |
+| Mutation gate (per-plugin opt-in, default deny) | Yes | No | No | — | — |
+| Local CA, Discord-domains only | Yes | N/A | Yes | — | — |
+| Theme engine | mana JSON + `.theme.css` import | BetterDiscord/Vencord CSS | — | — | — |
+| Classic theme default | Yes | No | N/A | — | — |
+| UI layer fail-soft (disable one feature, never crash) | Yes | N/A | Yes | — | — |
+| Unofficial / not affiliated | Yes | — | Yes | Yes | — |
+
+Notes: "—" = not documented in the project's public materials at time of writing.
+Plugin names and feature ideas are inspiration only; all Kryvcord code is written
+from scratch. Kryvcord is not affiliated with Discord Inc., Vencord, PhoeCord,
+Sunbird, or Ashcord.
 
 ## License
 
