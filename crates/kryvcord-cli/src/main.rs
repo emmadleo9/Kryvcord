@@ -42,6 +42,8 @@ USAGE:\n\
   kryvcord launch [--exe <path>] [--dll <path>] [--port 18080] [--no-proxy] [--no-loader] [-- <discord args>]\n\
     Launch official Phoenix. Proxy/--proxy-server injection only in builds\n\
     made with --features mitm-experimental (off by default, not in v0.1).\n\
+  kryvcord update\
+    Check for a new release on GitHub (informational only, never breaks the client).\
   kryvcord import-vencord [--path <settings.json>]\n\
     Import Vencord/Vesktop/Equicord settings.json: map plugin enables\n\
     1:1 to Kryvcord built-ins and persist to config.json.\n\
@@ -343,6 +345,44 @@ fn cmd_ca() -> Result<(), String> {
         );
         Ok(())
     }
+}
+
+async fn cmd_update() -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!("kryvcord/{VERSION}"))
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| format!("building HTTP client: {e}"))?;
+
+    let url = "https://api.github.com/repos/emmadleo9/Kryvcord/releases/latest";
+    let response: reqwest::Response = client.get(url).send().await.map_err(|e| {
+        format!(
+            "update check failed (network): {e}\n  This is informational only — Kryvcord continues to work."
+        )
+    })?;
+    let release: serde_json::Value = response.json().await.map_err(|e| {
+        format!(
+            "update check failed (parsing GitHub response): {e}\n  This is informational only — Kryvcord continues to work."
+        )
+    })?;
+
+    let latest = release
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    let html_url = release
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/emmadleo9/Kryvcord/releases");
+
+    if latest == VERSION || latest == "unknown" {
+        println!("kryvcord {VERSION} is up to date.");
+    } else {
+        println!("Update available: {VERSION} -> {latest}");
+        println!("Download: {html_url}");
+        println!("\nThis check is informational only — Kryvcord continues to work.");
+    }
+    Ok(())
 }
 
 fn cmd_plugins(args: &[String]) -> Result<(), String> {
@@ -895,6 +935,7 @@ async fn run() -> Result<(), String> {
         Some("probe") => cmd_probe(&args[1..]),
         Some("proxy") => cmd_proxy(&args[1..]).await,
         Some("launch") => cmd_launch(&args[1..]).await,
+        Some("update") => cmd_update().await,
         Some(other) => {
             eprintln!("unknown command: {other}\n");
             print_help();

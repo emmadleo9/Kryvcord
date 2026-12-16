@@ -22,6 +22,7 @@ pub fn register_builtins(registry: &mut Registry) {
     registry.register(Box::new(ViewRaw));
     registry.register(Box::new(WordCount));
     registry.register(Box::new(TextReplace));
+    registry.register(Box::new(Translate));
 }
 
 fn manifest(id: &str, name: &str, description: &str, permissions: Vec<Permission>) -> Manifest {
@@ -930,6 +931,66 @@ impl Plugin for TextReplace {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Translate — translate incoming message content into a target language.
+// Planned: the plugin host has no HTTP access by default, so this is
+// observe-only until a provider is configured AND the host grants network
+// permission. Requires mutation opt-in.
+// Settings: `provider` (str), `apiKey` (str), `targetLang` (str).
+// ---------------------------------------------------------------------------
+
+pub struct Translate;
+
+impl Plugin for Translate {
+    fn manifest(&self) -> &Manifest {
+        static MANIFEST: std::sync::OnceLock<Manifest> = std::sync::OnceLock::new();
+        MANIFEST.get_or_init(|| {
+            manifest(
+                "translate",
+                "Translate",
+                "Translates incoming message content into a target language. Requires mutation opt-in and a configured translation provider (setting: provider, apiKey, targetLang). No HTTP access by default — observe-only until granted.",
+                vec![Permission::GatewayDispatch],
+            )
+        })
+    }
+
+    fn on_event(&mut self, host: &mut dyn Host, event: &Event) -> Verdict {
+        let Event::GatewayDispatch { name, payload } = event else {
+            return Verdict::Pass;
+        };
+        if name != "MESSAGE_CREATE" {
+            return Verdict::Pass;
+        }
+        let provider = host
+            .setting("provider")
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .unwrap_or_default();
+        if provider.is_empty() {
+            host.notify(
+                "Kryvcord Translate",
+                "No translation provider configured. Set `provider`, `apiKey`, and `targetLang` in plugin settings.",
+            );
+            return Verdict::Pass;
+        }
+        let target_lang = host
+            .setting("targetLang")
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| "en".to_string());
+        let Some(content) = payload.get("content").and_then(|c| c.as_str()) else {
+            return Verdict::Pass;
+        };
+        if content.is_empty() {
+            return Verdict::Pass;
+        }
+        // No HTTP capability in the plugin sandbox yet; observe-only.
+        host.log(&format!(
+            "translate: would translate {target_lang} ({} chars), but no network permission granted to plugin sandbox",
+            content.len()
+        ));
+        Verdict::Pass
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1419,5 +1480,62 @@ mod tests {
             payload: json!({"user": {"id": "1"}}),
         };
         assert_eq!(p.on_event(&mut NoHost, &ev2), Verdict::Pass);
+    }
+
+    #[test]
+    fn translate_notifies_when_no_provider_configured() {
+        let mut p = Translate;
+        let mut host = MapHost::default();
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "content": "hello world",
+                "author": {"id": "9", "username": "alice"}
+            }),
+        };
+        assert_eq!(p.on_event(&mut host, &ev), Verdict::Pass);
+        assert_eq!(host.notifications.len(), 1);
+        assert_eq!(host.notifications[0].0, "Kryvcord Translate");
+        assert!(host.notifications[0]
+            .1
+            .contains("No translation provider configured"));
+        assert_eq!(p.manifest().id, "translate");
+    }
+
+    #[test]
+    fn translate_observes_only_with_provider_configured() {
+        let mut p = Translate;
+        let mut host = MapHost::default();
+        host.settings
+            .insert("provider".into(), json!("libretranslate"));
+        host.settings.insert("targetLang".into(), json!("es"));
+        let ev = Event::GatewayDispatch {
+            name: "MESSAGE_CREATE".into(),
+            payload: json!({
+                "content": "hello world",
+                "author": {"id": "9", "username": "alice"}
+            }),
+        };
+        assert_eq!(p.on_event(&mut host, &ev), Verdict::Pass);
+        // No network permission in sandbox: observe-only, logs the intent.
+        assert!(host.notifications.is_empty());
+        assert_eq!(host.logs.len(), 1);
+        assert!(host.logs[0].contains("would translate es"));
+        assert!(host.logs[0].contains("no network permission granted"));
+    }
+
+    #[test]
+    fn translate_ignores_non_message_events() {
+        let mut p = Translate;
+        let mut host = MapHost::default();
+        host.settings
+            .insert("provider".into(), json!("libretranslate"));
+        let ev = Event::GatewayDispatch {
+            name: "READY".into(),
+            payload: json!({"user": {"id": "1"}}),
+        };
+        assert_eq!(p.on_event(&mut host, &ev), Verdict::Pass);
+        assert!(host.notifications.is_empty());
+        assert!(host.logs.is_empty());
     }
 }

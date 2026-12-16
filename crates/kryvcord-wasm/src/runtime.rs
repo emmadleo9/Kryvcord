@@ -63,6 +63,10 @@ impl From<serde_json::Error> for WasmError {
 /// A loaded WASM plugin instance (skeleton).
 pub struct WasmPlugin {
     manifest: Manifest,
+    /// Source file the plugin was loaded from (for hot-reload tracking).
+    source_path: Option<std::path::PathBuf>,
+    /// Last modification time of the source file (for hot-reload detection).
+    last_modified: Option<std::time::SystemTime>,
     // store, funcs, etc. will be filled in when wasmtime integration is complete
 }
 
@@ -92,14 +96,28 @@ impl WasmPluginData {
 impl WasmPlugin {
     /// Load a plugin from a `.wasm` file (skeleton).
     pub fn from_file(
-        _path: &Path,
+        path: &Path,
         _registry: Arc<Mutex<kryvcord_core::Registry>>,
     ) -> Result<Self, WasmError> {
-        Err(WasmError::ModuleLoad("WASM runtime not yet fully implemented; enable wasm-runtime feature when wasmtime integration is complete".into()))
+        let metadata = path.metadata().map_err(|e| {
+            WasmError::ModuleLoad(format!("reading {path:?}: {e}"))
+        })?;
+        let last_modified = metadata.modified().ok();
+        Err(WasmError::ModuleLoad(
+            "WASM runtime not yet fully implemented; enable wasm-runtime feature when wasmtime integration is complete".into()
+        ))
     }
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    pub fn source_path(&self) -> Option<&Path> {
+        self.source_path.as_deref()
+    }
+
+    pub fn last_modified(&self) -> Option<std::time::SystemTime> {
+        self.last_modified
     }
 
     pub fn call_on_event(&mut self, _event: &Event) -> Result<Verdict, WasmError> {
@@ -131,12 +149,42 @@ impl WasmRuntime {
 
     pub fn load_plugin(
         &mut self,
-        _path: &Path,
+        path: &Path,
         _registry: Arc<Mutex<kryvcord_core::Registry>>,
     ) -> Result<(), WasmError> {
+        let _plugin = WasmPlugin::from_file(
+            path,
+            Arc::new(std::sync::Mutex::new(kryvcord_core::Registry::default())),
+        )?;
         Err(WasmError::ModuleLoad(
             "WASM runtime not yet fully implemented".into(),
         ))
+    }
+
+    /// Check all loaded plugins for file changes and reload any that have
+    /// been modified on disk. Returns the number of plugins reloaded.
+    ///
+    /// This is the hot-reload entry point: call it periodically (or on a
+    /// file-watch event) from the host process. Since wasmtime integration
+    /// is not yet complete, this currently only tracks file metadata and
+    /// reports what *would* be reloaded.
+    pub fn check_hot_reload(
+        &mut self,
+        _registry: Arc<Mutex<kryvcord_core::Registry>>,
+    ) -> Result<usize, WasmError> {
+        let mut reloaded = 0;
+        for plugin in &self.plugins {
+            if let Some(path) = &plugin.source_path {
+                if let Ok(metadata) = path.metadata() {
+                    if let Ok(modified) = metadata.modified() {
+                        if plugin.last_modified != Some(modified) {
+                            reloaded += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(reloaded)
     }
 
     pub fn register_plugins(
@@ -145,5 +193,48 @@ impl WasmRuntime {
     ) -> Result<(), String> {
         // Skeleton: no-op
         Ok(())
+    }
+
+    pub fn plugin_count(&self) -> usize {
+        self.plugins.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::SystemTime;
+
+    #[test]
+    fn wasm_plugin_from_file_returns_module_load_error() {
+        // from_file returns Err (not implemented), but we can still check
+        // that the error path doesn't panic and the type is right.
+        let result = WasmPlugin::from_file(
+            Path::new("/nonexistent/plugin.wasm"),
+            Arc::new(std::sync::Mutex::new(kryvcord_core::Registry::default())),
+        );
+        assert!(result.is_err());
+        assert!(matches!(
+            result.unwrap_err(),
+            WasmError::ModuleLoad(_)
+        ));
+    }
+
+    #[test]
+    fn wasm_runtime_check_hot_reload_returns_zero_on_empty() {
+        let mut rt = WasmRuntime::new().unwrap();
+        let count = rt
+            .check_hot_reload(Arc::new(std::sync::Mutex::new(
+                kryvcord_core::Registry::default(),
+            )))
+            .unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(rt.plugin_count(), 0);
+    }
+
+    #[test]
+    fn wasm_runtime_new_succeeds() {
+        let rt = WasmRuntime::new();
+        assert!(rt.is_ok());
     }
 }
